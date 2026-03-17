@@ -1,0 +1,7 @@
+test/
+lib/
+.idea/
+out/
+logs/
+*.iml
+.DS_Store

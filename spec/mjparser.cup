@@ -1,0 +1,443 @@
+package rs.ac.bg.etf.pp1;
+
+import java_cup.runtime.*;
+import org.apache.log4j.*;
+import rs.ac.bg.etf.pp1.ast.*;
+
+parser code {:
+    public boolean errorDetected;
+    Logger log = Logger.getLogger(getClass());
+
+    public void report_fatal_error(String message, Object info) throws java.lang.Exception {
+        done_parsing();
+        report_error(message, info);
+    }
+
+    public void syntax_error(Symbol cur_token) {
+        report_error("\nSintaksna greska", cur_token);
+    }
+
+    public void unrecovered_syntax_error(Symbol cur_token) throws java.lang.Exception {
+        report_fatal_error("Fatalna greska, parsiranje se ne moze nastaviti", cur_token);
+    }
+
+    public void report_error(String message, Object info) {
+        errorDetected = true;
+        StringBuilder msg = new StringBuilder(message);
+        if (info instanceof Symbol)
+            msg.append(" na liniji ").append(((Symbol)info).left);
+        log.error(msg.toString());
+    }
+:}
+
+init with {:
+    errorDetected = false;
+:}
+
+scan with {:
+    Symbol s = this.getScanner().next_token();
+    if (s != null && s.value != null)
+        log.info(s.toString() + " " + s.value.toString());
+    return s;
+:}
+
+/* ---------------- TERMINALS ---------------- */
+terminal PROGRAM, CONST, ENUM, VOID;
+terminal PRINT, READ, RETURN, IF, ELSE, FOR, BREAK, CONTINUE, SWITCH, CASE;
+terminal NEW, LENGTH;
+
+terminal ASSIGN, COMMA, SEMICOLON, COLON, DOT, QUESTION;
+terminal LPAREN, RPAREN, LBRACE, RBRACE, LBRACKET, RBRACKET;
+
+terminal ADD, SUB, MUL, DIV, MOD;
+terminal INC, DEC;
+terminal AND, OR;
+terminal EQ, NEQ, LT, LEQ, GT, GEQ;
+
+terminal NOT;
+
+/* TIPOVI kao posebni tokeni (mapiraj u lexer-u) */
+terminal INT, CHAR_T, BOOL_T;
+
+terminal Character CHAR;
+terminal Integer BOOLEAN;
+terminal Integer NUMBER;
+terminal String IDENT;
+
+/* --------------- NONTERMINALS --------------- */
+nonterminal Program, ProgramName;
+
+nonterminal DeclList, ConstDecl, ConstInitMore, Constant;
+nonterminal VarDecl, VarItem, VarItemMore;
+nonterminal EnumDecl, EnumItem, EnumItemMore, EnumAssignOpt, EnumName;
+nonterminal rs.etf.pp1.symboltable.concepts.Struct Type;
+
+nonterminal MethodDeclList, MethodDecl, MethRetAndName;
+nonterminal FormParsOpt, FormPars, FormPar, FormParMore;
+
+/* lokalne deklaracije u telu metode */
+nonterminal LocalVarDeclList;
+
+nonterminal StatementList, Statement, Block, ElseOpt;
+
+nonterminal DesignatorStatement, Assignop;
+nonterminal rs.etf.pp1.symboltable.concepts.Obj Designator, DesSuffixList, DesSuffix;
+
+nonterminal ActParsOpt, ActPars, ActParsMore;
+
+nonterminal ForInitOpt, ForCondOpt, ForStepOpt;
+
+nonterminal CaseBlocks, CaseBlock;
+nonterminal LocalType, LocalVarDecl;
+
+/* izrazi po slojevima */
+nonterminal Relop, FactorCallOpt, NewArrayOpt;
+nonterminal rs.etf.pp1.symboltable.concepts.Struct Expr, OrExpr, AndExpr, RelExpr;
+nonterminal rs.etf.pp1.symboltable.concepts.Struct AddExpr, MulExpr;
+nonterminal rs.etf.pp1.symboltable.concepts.Struct Factor, UnaryExpr;
+
+nonterminal LoopStart, SwitchStart;
+
+nonterminal CallStart;
+nonterminal CallEnd;
+nonterminal ActArg;
+
+precedence left ELSE;
+
+/* ---------------- PROGRAM ---------------- */
+/* Program = "program" ident {decl} "{" {method} "}" */
+Program ::=
+    (Program) PROGRAM ProgramName DeclList LBRACE MethodDeclList RBRACE
+    ;
+
+ProgramName ::=
+    (ProgramName) IDENT
+    ;
+
+/* {ConstDecl | VarDecl | EnumDecl} */
+DeclList ::=
+      (DeclList_con)  DeclList ConstDecl
+    | (DeclList_var)  DeclList VarDecl
+    | (DeclList_enum) DeclList EnumDecl
+    | (DeclList_e) /* epsilon */
+    ;
+
+/* ---------------- CONST ---------------- */
+/* const Type ident = Constant {, ident = Constant} ; */
+ConstDecl ::=
+    (ConstDecl) CONST Type IDENT ASSIGN Constant ConstInitMore SEMICOLON
+    ;
+
+ConstInitMore ::=
+      (ConstInitMore_comma) COMMA IDENT ASSIGN Constant ConstInitMore
+    | (ConstInitMore_e) /* epsilon */
+    ;
+
+Constant ::=
+      (Constant_num)  NUMBER
+    | (Constant_char) CHAR
+    | (Constant_bool) BOOLEAN
+    ;
+
+/* ---------------- VAR ---------------- */
+/* Type ident [ [] ] {, ident [ [] ]} ; */
+VarDecl ::=
+    (VarDecl) Type VarItem VarItemMore SEMICOLON
+    ;
+
+VarItem ::=
+      (VarItem_var) IDENT
+    | (VarItem_arr) IDENT LBRACKET RBRACKET
+    ;
+
+VarItemMore ::=
+      (VarItemMore_comma) COMMA VarItem VarItemMore
+    | (VarItemMore_e) /* epsilon */
+    ;
+
+/* ---------------- ENUM ---------------- */
+/* enum ident { ident [= num] {, ident [= num]} } */
+EnumDecl ::=
+    (EnumDecl) ENUM EnumName LBRACE EnumItem EnumItemMore RBRACE
+    ;
+EnumName ::=
+    (EnumName) IDENT
+    ;
+
+EnumItem ::=
+    (EnumItem) IDENT EnumAssignOpt
+    ;
+
+EnumAssignOpt ::=
+      (EnumAssignOpt_val) ASSIGN NUMBER
+    | (EnumAssignOpt_e) /* epsilon */
+    ;
+
+EnumItemMore ::=
+      (EnumItemMore_comma) COMMA EnumItem EnumItemMore
+    | (EnumItemMore_e) /* epsilon */
+    ;
+
+/* ---------------- TYPE ---------------- */
+/*
+  Type:
+    - int/char/bool kao posebni tokeni (nema konflikta sa statement-ima)
+    - IDENT za user-type (enum ime, itd.)
+*/
+Type ::=
+      (Type_int)   INT
+    | (Type_char)  CHAR_T
+    | (Type_bool)  BOOL_T
+    | (Type_ident) IDENT
+    ;
+
+LocalType ::=
+      (LocalType_int)  INT
+    | (LocalType_char) CHAR_T
+    | (LocalType_bool) BOOL_T
+    ;
+
+/* ---------------- METHODS ---------------- */
+/* MethodDeclList = { MethodDecl } */
+MethodDeclList ::=
+      (MethodDeclList_rec) MethodDeclList MethodDecl
+    | (MethodDeclList_e) /* epsilon */
+    ;
+
+/*
+  MethodDecl:
+    (Type|void) ident '(' [FormPars] ')' '{' {VarDecl} {Statement} '}'
+  -> lokalne var deklaracije su UNUTAR metoda, odmah posle '{'
+*/
+MethodDecl ::=
+    (MethodDecl) MethRetAndName LPAREN FormParsOpt RPAREN LocalVarDeclList
+                LBRACE LocalVarDeclList StatementList RBRACE
+    ;
+
+MethRetAndName ::=
+      (MethRetAndName_type) Type IDENT
+    | (MethRetAndName_void) VOID IDENT
+    ;
+
+FormParsOpt ::=
+      (FormParsOpt_yes) FormPars
+    | (FormParsOpt_no) /* epsilon */
+    ;
+
+FormPars ::=
+    (FormPars) FormPar FormParMore
+    ;
+
+FormPar ::=
+      (FormPar_var) Type IDENT
+    | (FormPar_arr) Type IDENT LBRACKET RBRACKET
+    ;
+
+FormParMore ::=
+      (FormParMore_comma) COMMA FormPar FormParMore
+    | (FormParMore_e) /* epsilon */
+    ;
+
+/* {VarDecl} u metodi: desno-rekurzivno */
+LocalVarDeclList ::=
+      (LocalVarDeclList_rec) LocalVarDecl LocalVarDeclList
+    | (LocalVarDeclList_e) /* epsilon */
+    ;
+LocalVarDecl ::=
+    (LocalVarDecl) LocalType VarItem VarItemMore SEMICOLON
+    ;
+
+/* ---------------- STATEMENTS ---------------- */
+/* Block za ugnjezdene blokove u statementima */
+Block ::=
+    (Block) LBRACE StatementList RBRACE
+    ;
+
+/* {Statement} desno-rekurzivno */
+StatementList ::=
+      (StatementList_rec) Statement StatementList
+    | (StatementList_e) /* epsilon */
+    ;
+
+Statement ::=
+      (Statement_ds)       DesignatorStatement SEMICOLON
+    | (Statement_if)       IF LPAREN OrExpr RPAREN Statement ElseOpt
+    | (Statement_for)      FOR LPAREN ForInitOpt SEMICOLON ForCondOpt SEMICOLON ForStepOpt RPAREN LoopStart Statement
+    | (Statement_switch)   SWITCH LPAREN Expr RPAREN LBRACE SwitchStart CaseBlocks RBRACE
+    | (Statement_break)    BREAK SEMICOLON
+    | (Statement_continue) CONTINUE SEMICOLON
+    | (Statement_return0)  RETURN SEMICOLON
+    | (Statement_return1)  RETURN Expr SEMICOLON
+    | (Statement_read)     READ LPAREN Designator RPAREN SEMICOLON
+    | (Statement_print1)   PRINT LPAREN Expr RPAREN SEMICOLON
+    | (Statement_print2)   PRINT LPAREN Expr COMMA NUMBER RPAREN SEMICOLON
+    | (Statement_block)    Block
+    ;
+
+
+LoopStart ::=
+    (LoopStart) /* epsilon */
+;
+SwitchStart ::=
+    (SwitchStart) /* epsilon */
+;
+
+CallStart ::=
+    (CallStart) /* epsilon */
+    ;
+
+CallEnd ::=
+    (CallEnd) /* epsilon */
+    ;
+
+
+ElseOpt ::=
+      (ElseOpt_yes) ELSE Statement
+    | (ElseOpt_no)  /* epsilon */
+    ;
+
+/* for opcioni delovi */
+ForInitOpt ::=
+      (ForInitOpt_yes) DesignatorStatement
+    | (ForInitOpt_no)  /* epsilon */
+    ;
+
+ForCondOpt ::=
+      (ForCondOpt_yes) OrExpr
+    | (ForCondOpt_no)  /* epsilon */
+    ;
+
+ForStepOpt ::=
+      (ForStepOpt_yes) DesignatorStatement
+    | (ForStepOpt_no)  /* epsilon */
+    ;
+
+/* ---------------- SWITCH/CASE ---------------- */
+CaseBlocks ::=
+      (CaseBlocks_rec) CaseBlocks CaseBlock
+    | (CaseBlocks_e) /* epsilon */
+    ;
+
+CaseBlock ::=
+    (CaseBlock) CASE NUMBER COLON StatementList
+    ;
+
+/* ---------------- DESIGNATOR + DS ---------------- */
+/* Designator = ident { "." ident | "." length | "[" Expr "]" } */
+Designator ::=
+    (Designator) IDENT DesSuffixList
+    ;
+
+DesSuffixList ::=
+      (DesSuffixList_rec) DesSuffixList DesSuffix
+    | (DesSuffixList_e) /* epsilon */
+    ;
+
+DesSuffix ::=
+      (DesSuffix_dot)    DOT IDENT
+    | (DesSuffix_length) DOT LENGTH
+    | (DesSuffix_index)  LBRACKET Expr RBRACKET
+    ;
+
+/* DS: assign/call/inc/dec */
+DesignatorStatement ::=
+      (DesignatorStatement_assign) Designator Assignop Expr
+    | (DesignatorStatement_call)   Designator LPAREN CallStart ActParsOpt RPAREN CallEnd
+    | (DesignatorStatement_inc)    Designator INC
+    | (DesignatorStatement_dec)    Designator DEC
+    ;
+
+Assignop ::=
+    (Assignop) ASSIGN
+    ;
+
+/* actual params */
+ActParsOpt ::=
+      (ActParsOpt_yes) ActPars
+    | (ActParsOpt_no)  /* epsilon */
+    ;
+
+ActPars ::= (ActPars) ActArg ActParsMore ;
+
+ActParsMore ::=
+      (ActParsMore_comma) COMMA ActArg ActParsMore
+    | (ActParsMore_e)
+    ;
+
+ActArg ::= (ActArg) Expr ;
+
+/* ---------------- EXPRESSIONS (full precedence via layers) ---------------- */
+/* Expr = OrExpr ? Expr : Expr | OrExpr */
+Expr ::=
+      (Expr_ternary) OrExpr QUESTION Expr COLON Expr
+    | (Expr_or)      OrExpr
+    ;
+
+/* OrExpr = OrExpr || AndExpr | AndExpr */
+OrExpr ::=
+      (OrExpr_or)  OrExpr OR AndExpr
+    | (OrExpr_and) AndExpr
+    ;
+
+/* AndExpr = AndExpr && RelExpr | RelExpr */
+AndExpr ::=
+      (AndExpr_and) AndExpr AND RelExpr
+    | (AndExpr_rel) RelExpr
+    ;
+
+/* RelExpr = AddExpr Relop AddExpr | AddExpr */
+RelExpr ::=
+      (RelExpr_rel) AddExpr Relop AddExpr
+    | (RelExpr_add) AddExpr
+    ;
+
+Relop ::=
+      (Relop_eq)  EQ
+    | (Relop_neq) NEQ
+    | (Relop_lt)  LT
+    | (Relop_leq) LEQ
+    | (Relop_gt)  GT
+    | (Relop_geq) GEQ
+    ;
+
+/* AddExpr = AddExpr (+|-) MulExpr | MulExpr */
+AddExpr ::=
+      (AddExpr_plus)  AddExpr ADD MulExpr
+    | (AddExpr_minus) AddExpr SUB MulExpr
+    | (AddExpr_one)   MulExpr
+    ;
+
+/* MulExpr = MulExpr (*|/|%) UnaryExpr | UnaryExpr */
+MulExpr ::=
+      (MulExpr_mul) MulExpr MUL UnaryExpr
+    | (MulExpr_div) MulExpr DIV UnaryExpr
+    | (MulExpr_mod) MulExpr MOD UnaryExpr
+    | (MulExpr_one) UnaryExpr
+    ;
+
+/* UnaryExpr = -UnaryExpr | !UnaryExpr | Factor */
+UnaryExpr ::=
+      (UnaryExpr_minus) SUB UnaryExpr
+    | (UnaryExpr_not)   NOT UnaryExpr
+    | (UnaryExpr_fact)  Factor
+    ;
+
+/* Factor */
+Factor ::=
+      (Factor_des)   Designator FactorCallOpt
+    | (Factor_num)   NUMBER
+    | (Factor_char)  CHAR
+    | (Factor_bool)  BOOLEAN
+    | (Factor_new)   NEW Type NewArrayOpt
+    | (Factor_paren) LPAREN Expr RPAREN
+    ;
+
+FactorCallOpt ::=
+      (FactorCallOpt_call) LPAREN CallStart ActParsOpt RPAREN CallEnd
+    | (FactorCallOpt_e)    /* epsilon */
+    ;
+
+NewArrayOpt ::=
+      (NewArrayOpt_arr) LBRACKET Expr RBRACKET
+    | (NewArrayOpt_obj) /* epsilon */
+    ;

@@ -6,10 +6,7 @@ import rs.etf.pp1.symboltable.Tab;
 import rs.etf.pp1.symboltable.concepts.Obj;
 import rs.etf.pp1.symboltable.concepts.Struct;
 
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Set;
-import java.util.HashSet;
+import java.util.*;
 
 public class SemAnalyzer extends VisitorAdaptor {
 
@@ -48,7 +45,8 @@ public class SemAnalyzer extends VisitorAdaptor {
         ArrayList<Struct> args = new ArrayList<>(); // tipovi argumenata
         CallFrame() {}
     }
-    private java.util.Deque<CallFrame> callStack = new java.util.ArrayDeque<>();
+
+    private Deque<CallFrame> callStack = new ArrayDeque<>();
 
 
 
@@ -233,14 +231,14 @@ public class SemAnalyzer extends VisitorAdaptor {
         Obj typeIntObj = Tab.find("int");
         if (typeIntObj == Tab.noObj) {
             report_error("Ne postojeci tip'", typeInt);
-            currentType = Tab.noType;
+            typeInt.struct = currentType = Tab.noType;
         }
         else if(typeIntObj.getKind() != Obj.Type) {
             report_error("Tip '" + typeInt + "' nije tip", typeInt);
-            currentType = Tab.noType;
+            typeInt.struct = currentType = Tab.noType;
         }
         else{
-            currentType = typeIntObj.getType();
+            typeInt.struct = currentType = typeIntObj.getType();
         }
     }
 
@@ -249,14 +247,14 @@ public class SemAnalyzer extends VisitorAdaptor {
         Obj typeCharObj = Tab.find("char");
         if (typeCharObj == Tab.noObj) {
             report_error("Ne postojeci tip'", typeChar);
-            currentType = Tab.noType;
+            typeChar.struct = currentType = Tab.noType;
         }
         else if(typeCharObj.getKind() != Obj.Type) {
             report_error("Tip '" + typeChar + "' nije tip", typeChar);
-            currentType = Tab.noType;
+            typeChar.struct = currentType = Tab.noType;
         }
         else{
-            currentType = typeCharObj.getType();
+            typeChar.struct = currentType = typeCharObj.getType();
         }
     }
 
@@ -265,14 +263,14 @@ public class SemAnalyzer extends VisitorAdaptor {
         Obj typeIdentObj = Tab.find(typeIdent.getI1());
         if (typeIdentObj == Tab.noObj) {
             report_error("Ne postojeci tip'", typeIdent);
-            currentType = Tab.noType;
+            typeIdent.struct = currentType = Tab.noType;
         }
         else if(typeIdentObj.getKind() != Obj.Type) {
             report_error("Tip '" + typeIdent + "' nije tip", typeIdent);
-            currentType = Tab.noType;
+            typeIdent.struct = currentType = Tab.noType;
         }
         else{
-            currentType = typeIdentObj.getType();
+            typeIdent.struct = currentType = typeIdentObj.getType();
         }
     }
 
@@ -354,6 +352,7 @@ public class SemAnalyzer extends VisitorAdaptor {
         returnHappened = false;
         returnWithValue = false;
         currentMethod = Tab.insert(Obj.Meth, methRetAndName_void.getI1(), Tab.noType);
+        methRetAndName_void.obj = currentMethod;
         Tab.openScope();
         if(methRetAndName_void.getI1().equalsIgnoreCase("main")){
             mainMethod = currentMethod;
@@ -365,6 +364,7 @@ public class SemAnalyzer extends VisitorAdaptor {
         returnHappened = false;
         returnWithValue = false;
         currentMethod = Tab.insert(Obj.Meth, methRetAndName_type.getI2(), currentType);
+        methRetAndName_type.obj = currentMethod;
         Tab.openScope();
 
 
@@ -708,90 +708,100 @@ public class SemAnalyzer extends VisitorAdaptor {
 
 
     @Override
-    public void visit(Designator d) {
-        // 1) baza: IDENT
+    public void visit(Designator_ident d) {
         Obj cur = Tab.find(d.getI1());
         if (cur == Tab.noObj) {
             report_error("Nije deklarisano ime '" + d.getI1() + "'", d);
             d.obj = Tab.noObj;
             return;
         }
-        if (cur.getKind() != Obj.Var && cur.getKind() != Obj.Con && cur.getKind() != Obj.Meth && cur.getKind() != Obj.Type) {
+
+        if (cur.getKind() != Obj.Var && cur.getKind() != Obj.Con &&
+                cur.getKind() != Obj.Meth && cur.getKind() != Obj.Type) {
             report_error("Neadekvatna upotreba imena '" + d.getI1() + "'", d);
             d.obj = Tab.noObj;
             return;
         }
-        DesSuffixList list = d.getDesSuffixList();
 
-        ArrayList<DesSuffix> suffixes = new ArrayList<>();
-        while (list instanceof DesSuffixList_rec) {
-            DesSuffixList_rec rec = (DesSuffixList_rec) list;
-            suffixes.add(rec.getDesSuffix());     // skupljamo sufikse
-            list = rec.getDesSuffixList();        // idi na prethodni deo liste
+        d.obj = cur;
+    }
+
+    @Override
+    public void visit(Designator_index d) {
+        Obj base = d.getDesignator().obj;
+
+        if (base == null || base == Tab.noObj) {
+            d.obj = Tab.noObj;
+            return;
         }
 
-        Collections.reverse(suffixes);
+        if (base.getType().getKind() != Struct.Array) {
+            report_error("Indeksiranje je dozvoljeno samo nad nizom", d);
+            d.obj = Tab.noObj;
+            return;
+        }
 
-        for (DesSuffix s : suffixes) {
+        Struct tIndex = d.getExpr().struct;
+        if (tIndex == null || tIndex != Tab.intType) {
+            report_error("Indeks niza mora biti tipa int", d);
+            d.obj = Tab.noObj;
+            return;
+        }
 
-            if (cur == Tab.noObj) break;
+        d.obj = new Obj(Obj.Elem, base.getName() + "[$]", base.getType().getElemType());
+    }
 
-            if (s instanceof DesSuffix_index) {
-                DesSuffix_index idx = (DesSuffix_index) s;
+    @Override
+    public void visit(Designator_length d) {
+        Obj base = d.getDesignator().obj;
 
-                if (cur.getType().getKind() != Struct.Array) {
-                    report_error("Indeksiranje je dozvoljeno samo nad nizom", idx);
-                    cur = Tab.noObj;
-                    break;
-                }
+        if (base == null || base == Tab.noObj) {
+            d.obj = Tab.noObj;
+            return;
+        }
 
-                Struct tIndex = idx.getExpr().struct;
-                if (tIndex == null || tIndex != Tab.intType) {
-                    report_error("Indeks niza mora biti tipa int", idx);
-                    cur = Tab.noObj;
-                    break;
-                }
+        if (base.getType().getKind() != Struct.Array) {
+            report_error("Length je dozvoljeno samo nad nizom", d);
+            d.obj = Tab.noObj;
+            return;
+        }
 
-                cur = new Obj(Obj.Elem, cur.getName() + "[$]", cur.getType().getElemType());
-            }
-            else if (s instanceof DesSuffix_length) {
-                if(cur.getType().getKind() != Struct.Array){
-                    report_error("Length je dozvoljeno samo nad nizom", s);
-                    cur = Tab.noObj;
-                    break;
-                }
-                cur = new Obj(Obj.Con, cur.getName() + ".length", Tab.intType);
-                cur.setAdr(0);
-            }
-            else if (s instanceof DesSuffix_dot) {
-                DesSuffix_dot dot = (DesSuffix_dot) s;
-                String name = dot.getI1();
-                if(cur.getKind() != Obj.Type || cur.getType().getKind() != Struct.Enum){
-                    report_error("Dot je dozvoljen samo nad enum tipom", s);
-                    cur = Tab.noObj;
-                    break;
-                }
-                Obj found = null;
-                for(Obj o : cur.getLocalSymbols()){
-                    if(o.getName().equals(name)){
-                        found = o;
-                        break;
-                    }
-                }
-                if(found == null){
-                    report_error("Enum '" + cur.getName() + "' nema konstanta '" + name + "'", s);
-                    cur = Tab.noObj;
-                    break;
-                }
-                cur = found;
-            }
-            else {
-                report_error("Nepoznat sufiks designatora", s);
-                cur = Tab.noObj;
+        d.obj = new Obj(Obj.Con, base.getName() + ".length", Tab.intType);
+        d.obj.setAdr(0);
+    }
+
+    @Override
+    public void visit(Designator_dot d) {
+        Obj base = d.getDesignator().obj;
+
+        if (base == null || base == Tab.noObj) {
+            d.obj = Tab.noObj;
+            return;
+        }
+
+        String name = d.getI2();
+
+        if (base.getKind() != Obj.Type || base.getType().getKind() != Struct.Enum) {
+            report_error("Dot je dozvoljen samo nad enum tipom", d);
+            d.obj = Tab.noObj;
+            return;
+        }
+
+        Obj found = null;
+        for (Obj o : base.getLocalSymbols()) {
+            if (o.getName().equals(name)) {
+                found = o;
                 break;
             }
         }
-        d.obj = cur;
+
+        if (found == null) {
+            report_error("Enum '" + base.getName() + "' nema konstanta '" + name + "'", d);
+            d.obj = Tab.noObj;
+            return;
+        }
+
+        d.obj = found;
     }
 
     @Override

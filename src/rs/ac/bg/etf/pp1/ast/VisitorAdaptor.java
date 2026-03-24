@@ -1,6 +1,6 @@
 // generated with ast extension for cup
 // version 0.8
-// 17/2/2026 18:25:52
+// 24/2/2026 17:33:41
 
 
 package rs.ac.bg.etf.pp1.ast;
@@ -19,15 +19,14 @@ public abstract class VisitorAdaptor implements Visitor {
     public void visit(ForStepOpt ForStepOpt) { }
     public void visit(AndExpr AndExpr) { }
     public void visit(StatementList StatementList) { }
-    public void visit(DesSuffixList DesSuffixList) { }
     public void visit(OrExpr OrExpr) { }
     public void visit(FormParMore FormParMore) { }
     public void visit(Factor Factor) { }
     public void visit(DeclList DeclList) { }
+    public void visit(Designator Designator) { }
     public void visit(RelExpr RelExpr) { }
     public void visit(UnaryExpr UnaryExpr) { }
     public void visit(VarItem VarItem) { }
-    public void visit(DesSuffix DesSuffix) { }
     public void visit(EnumAssignOpt EnumAssignOpt) { }
     public void visit(ForInitOpt ForInitOpt) { }
     public void visit(Expr Expr) { }
@@ -90,12 +89,10 @@ public abstract class VisitorAdaptor implements Visitor {
     public void visit(DesignatorStatement_inc DesignatorStatement_inc) { visit(); }
     public void visit(DesignatorStatement_call DesignatorStatement_call) { visit(); }
     public void visit(DesignatorStatement_assign DesignatorStatement_assign) { visit(); }
-    public void visit(DesSuffix_index DesSuffix_index) { visit(); }
-    public void visit(DesSuffix_length DesSuffix_length) { visit(); }
-    public void visit(DesSuffix_dot DesSuffix_dot) { visit(); }
-    public void visit(DesSuffixList_e DesSuffixList_e) { visit(); }
-    public void visit(DesSuffixList_rec DesSuffixList_rec) { visit(); }
-    public void visit(Designator Designator) { visit(); }
+    public void visit(Designator_length Designator_length) { visit(); }
+    public void visit(Designator_dot Designator_dot) { visit(); }
+    public void visit(Designator_index Designator_index) { visit(); }
+    public void visit(Designator_ident Designator_ident) { visit(); }
     public void visit(CaseBlock CaseBlock) { visit(); }
     public void visit(CaseBlocks_e CaseBlocks_e) { visit(); }
     public void visit(CaseBlocks_rec CaseBlocks_rec) { visit(); }

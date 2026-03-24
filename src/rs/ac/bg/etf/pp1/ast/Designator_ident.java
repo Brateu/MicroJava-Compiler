@@ -1,15 +1,15 @@
 // generated with ast extension for cup
 // version 0.8
-// 17/2/2026 18:25:52
+// 24/2/2026 17:33:41
 
 
 package rs.ac.bg.etf.pp1.ast;
 
-public class DesSuffix_dot extends DesSuffix {
+public class Designator_ident extends Designator {
 
     private String I1;
 
-    public DesSuffix_dot (String I1) {
+    public Designator_ident (String I1) {
         this.I1=I1;
     }
 
@@ -39,13 +39,13 @@ public class DesSuffix_dot extends DesSuffix {
     public String toString(String tab) {
         StringBuffer buffer=new StringBuffer();
         buffer.append(tab);
-        buffer.append("DesSuffix_dot(\n");
+        buffer.append("Designator_ident(\n");
 
         buffer.append(" "+tab+I1);
         buffer.append("\n");
 
         buffer.append(tab);
-        buffer.append(") [DesSuffix_dot]");
+        buffer.append(") [Designator_ident]");
         return buffer.toString();
     }
 }

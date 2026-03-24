@@ -84,7 +84,6 @@ nonterminal rs.etf.pp1.symboltable.concepts.Struct Type;
 
 nonterminal MethodDeclList MethodDeclList;
 nonterminal MethodDecl MethodDecl;
-nonterminal MethRetAndName MethRetAndName;
 nonterminal FormParsOpt FormParsOpt;
 nonterminal FormPars FormPars;
 nonterminal FormPar FormPar;
@@ -100,7 +99,7 @@ nonterminal ElseOpt ElseOpt;
 
 nonterminal DesignatorStatement DesignatorStatement;
 nonterminal Assignop Assignop;
-nonterminal rs.etf.pp1.symboltable.concepts.Obj Designator, DesSuffixList, DesSuffix;
+nonterminal rs.etf.pp1.symboltable.concepts.Obj Designator, MethRetAndName;
 
 nonterminal ActParsOpt ActParsOpt;
 nonterminal ActPars ActPars;
@@ -352,19 +351,13 @@ CaseBlock ::=
 
 /* ---------------- DESIGNATOR + DS ---------------- */
 /* Designator = ident { "." ident | "." length | "[" Expr "]" } */
+/* ---------------- DESIGNATOR + DS ---------------- */
+/* rekurzivni designator - mnogo pogodniji za codegen */
 Designator ::=
-    (Designator) IDENT:I1 DesSuffixList:D2 {: RESULT=new Designator(I1, D2); RESULT.setLine(I1left); :}
-    ;
-
-DesSuffixList ::=
-      (DesSuffixList_rec) DesSuffixList:D1 DesSuffix:D2 {: RESULT=new DesSuffixList_rec(D1, D2); RESULT.setLine(D1left); :}
-    | (DesSuffixList_e) {: RESULT=new DesSuffixList_e(); :} /* epsilon */
-    ;
-
-DesSuffix ::=
-      (DesSuffix_dot)    DOT IDENT:I1 {: RESULT=new DesSuffix_dot(I1); RESULT.setLine(I1left); :}
-    | (DesSuffix_length) DOT LENGTH {: RESULT=new DesSuffix_length(); :}
-    | (DesSuffix_index)  LBRACKET Expr:E1 RBRACKET {: RESULT=new DesSuffix_index(E1); RESULT.setLine(E1left); :}
+      (Designator_ident)  IDENT:I1 {: RESULT=new Designator_ident(I1); RESULT.setLine(I1left); :}
+    | (Designator_index)  Designator:D1 LBRACKET Expr:E2 RBRACKET {: RESULT=new Designator_index(D1, E2); RESULT.setLine(D1left); :}
+    | (Designator_dot)    Designator:D1 DOT IDENT:I2 {: RESULT=new Designator_dot(D1, I2); RESULT.setLine(D1left); :}
+    | (Designator_length) Designator:D1 DOT LENGTH {: RESULT=new Designator_length(D1); RESULT.setLine(D1left); :}
     ;
 
 /* DS: assign/call/inc/dec */

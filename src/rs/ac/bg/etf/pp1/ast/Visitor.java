@@ -1,6 +1,6 @@
 // generated with ast extension for cup
 // version 0.8
-// 17/2/2026 18:25:52
+// 24/2/2026 17:33:41
 
 
 package rs.ac.bg.etf.pp1.ast;
@@ -19,15 +19,14 @@ public interface Visitor {
     public void visit(ForStepOpt ForStepOpt);
     public void visit(AndExpr AndExpr);
     public void visit(StatementList StatementList);
-    public void visit(DesSuffixList DesSuffixList);
     public void visit(OrExpr OrExpr);
     public void visit(FormParMore FormParMore);
     public void visit(Factor Factor);
     public void visit(DeclList DeclList);
+    public void visit(Designator Designator);
     public void visit(RelExpr RelExpr);
     public void visit(UnaryExpr UnaryExpr);
     public void visit(VarItem VarItem);
-    public void visit(DesSuffix DesSuffix);
     public void visit(EnumAssignOpt EnumAssignOpt);
     public void visit(ForInitOpt ForInitOpt);
     public void visit(Expr Expr);
@@ -90,12 +89,10 @@ public interface Visitor {
     public void visit(DesignatorStatement_inc DesignatorStatement_inc);
     public void visit(DesignatorStatement_call DesignatorStatement_call);
     public void visit(DesignatorStatement_assign DesignatorStatement_assign);
-    public void visit(DesSuffix_index DesSuffix_index);
-    public void visit(DesSuffix_length DesSuffix_length);
-    public void visit(DesSuffix_dot DesSuffix_dot);
-    public void visit(DesSuffixList_e DesSuffixList_e);
-    public void visit(DesSuffixList_rec DesSuffixList_rec);
-    public void visit(Designator Designator);
+    public void visit(Designator_length Designator_length);
+    public void visit(Designator_dot Designator_dot);
+    public void visit(Designator_index Designator_index);
+    public void visit(Designator_ident Designator_ident);
     public void visit(CaseBlock CaseBlock);
     public void visit(CaseBlocks_e CaseBlocks_e);
     public void visit(CaseBlocks_rec CaseBlocks_rec);

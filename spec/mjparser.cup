@@ -72,7 +72,7 @@ nonterminal VarDecl, VarItem, VarItemMore;
 nonterminal EnumDecl, EnumItem, EnumItemMore, EnumAssignOpt, EnumName;
 nonterminal rs.etf.pp1.symboltable.concepts.Struct Type;
 
-nonterminal MethodDeclList, MethodDecl, MethRetAndName;
+nonterminal MethodDeclList, MethodDecl;
 nonterminal FormParsOpt, FormPars, FormPar, FormParMore;
 
 /* lokalne deklaracije u telu metode */
@@ -81,7 +81,7 @@ nonterminal LocalVarDeclList;
 nonterminal StatementList, Statement, Block, ElseOpt;
 
 nonterminal DesignatorStatement, Assignop;
-nonterminal rs.etf.pp1.symboltable.concepts.Obj Designator, DesSuffixList, DesSuffix;
+nonterminal rs.etf.pp1.symboltable.concepts.Obj Designator, MethRetAndName;
 
 nonterminal ActParsOpt, ActPars, ActParsMore;
 
@@ -323,20 +323,12 @@ CaseBlock ::=
     ;
 
 /* ---------------- DESIGNATOR + DS ---------------- */
-/* Designator = ident { "." ident | "." length | "[" Expr "]" } */
+/* rekurzivni designator - mnogo pogodniji za codegen */
 Designator ::=
-    (Designator) IDENT DesSuffixList
-    ;
-
-DesSuffixList ::=
-      (DesSuffixList_rec) DesSuffixList DesSuffix
-    | (DesSuffixList_e) /* epsilon */
-    ;
-
-DesSuffix ::=
-      (DesSuffix_dot)    DOT IDENT
-    | (DesSuffix_length) DOT LENGTH
-    | (DesSuffix_index)  LBRACKET Expr RBRACKET
+      (Designator_ident)  IDENT
+    | (Designator_index)  Designator LBRACKET Expr RBRACKET
+    | (Designator_dot)    Designator DOT IDENT
+    | (Designator_length) Designator DOT LENGTH
     ;
 
 /* DS: assign/call/inc/dec */

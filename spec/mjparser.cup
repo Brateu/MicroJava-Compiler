@@ -14,18 +14,18 @@ parser code {:
     }
 
     public void syntax_error(Symbol cur_token) {
-        report_error("\nSintaksna greska", cur_token);
+        report_error("\nSyntax error", cur_token);
     }
 
     public void unrecovered_syntax_error(Symbol cur_token) throws java.lang.Exception {
-        report_fatal_error("Fatalna greska, parsiranje se ne moze nastaviti", cur_token);
+        report_fatal_error("Fatal error, parsing cannot continue", cur_token);
     }
 
     public void report_error(String message, Object info) {
         errorDetected = true;
         StringBuilder msg = new StringBuilder(message);
         if (info instanceof Symbol)
-            msg.append(" na liniji ").append(((Symbol)info).left);
+            msg.append(" at line ").append(((Symbol)info).left);
         log.error(msg.toString());
     }
 :}
@@ -44,9 +44,9 @@ scan with {:
 /* ---------------- TERMINALS ---------------- */
 terminal PROGRAM, CONST, ENUM, VOID;
 terminal PRINT, READ, RETURN, IF, ELSE, FOR, BREAK, CONTINUE, SWITCH, CASE;
-terminal NEW, LENGTH;
+terminal NEW, LENGTH, MAP;
 
-terminal ASSIGN, COMMA, SEMICOLON, COLON, DOT, QUESTION;
+terminal ASSIGN, ARROW, COMMA, SEMICOLON, COLON, DOT, QUESTION;
 terminal LPAREN, RPAREN, LBRACE, RBRACE, LBRACKET, RBRACKET;
 
 terminal ADD, SUB, MUL, DIV, MOD;
@@ -56,7 +56,7 @@ terminal EQ, NEQ, LT, LEQ, GT, GEQ;
 
 terminal NOT;
 
-/* TIPOVI kao posebni tokeni (mapiraj u lexer-u) */
+/* built-in types as dedicated keyword tokens (not resolved as plain identifiers) */
 terminal INT, CHAR_T, BOOL_T;
 
 terminal Character CHAR;
@@ -75,7 +75,7 @@ nonterminal rs.etf.pp1.symboltable.concepts.Struct Type;
 nonterminal MethodDeclList, MethodDecl;
 nonterminal FormParsOpt, FormPars, FormPar, FormParMore;
 
-/* lokalne deklaracije u telu metode */
+/* local variable declarations inside a method body */
 nonterminal LocalVarDeclList;
 
 nonterminal StatementList, Statement, Block, ElseOpt;
@@ -90,7 +90,7 @@ nonterminal ForInitOpt, ForCondOpt, ForStepOpt;
 nonterminal CaseBlocks, CaseBlock;
 nonterminal LocalType, LocalVarDecl;
 
-/* izrazi po slojevima */
+/* expressions, layered by operator precedence */
 nonterminal Relop, FactorCallOpt, NewArrayOpt;
 nonterminal rs.etf.pp1.symboltable.concepts.Struct Expr, OrExpr, AndExpr, RelExpr;
 nonterminal rs.etf.pp1.symboltable.concepts.Struct AddExpr, MulExpr;
@@ -101,6 +101,26 @@ nonterminal LoopStart, SwitchStart;
 nonterminal CallStart;
 nonterminal CallEnd;
 nonterminal ActArg;
+nonterminal IfCond, ElseStart, ElseNo;
+nonterminal OrJoin, AndJoin;
+nonterminal IfStart;
+nonterminal ForCondStart , ForStepMark, ForAfterBody;
+
+/* Marks the position right before the map statement's transform expression,
+   so CodeGenerator can suppress its natural-position codegen and replay it
+   for real once per iteration inside its hand-built loop. */
+nonterminal MapExprStart;
+
+/* Marks the position right before an `Expr` used in a non-boolean role (array
+   index, call argument, `new T[Expr]` size). These reuse the same `Expr`
+   nonterminal that also implements boolean conditions further up the
+   precedence chain, so without this marker a condition's `inCondition` state
+   would incorrectly leak into a nested arithmetic sub-expression. */
+nonterminal ArithCtxStart;
+
+/* Bracket the ternary operator's then/else branches so CodeGenerator can jump
+   between them, mirroring how IfCond/ElseStart/ElseNo do it for `if`. */
+nonterminal TernaryThen, TernaryElse;
 
 precedence left ELSE;
 
@@ -181,8 +201,10 @@ EnumItemMore ::=
 /* ---------------- TYPE ---------------- */
 /*
   Type:
-    - int/char/bool kao posebni tokeni (nema konflikta sa statement-ima)
-    - IDENT za user-type (enum ime, itd.)
+    - int/char/bool are dedicated keyword tokens (avoids grammar conflicts
+      with statements that would otherwise arise from treating them as
+      ordinary identifiers)
+    - IDENT for a user-defined type (enum name, etc.)
 */
 Type ::=
       (Type_int)   INT
@@ -207,7 +229,7 @@ MethodDeclList ::=
 /*
   MethodDecl:
     (Type|void) ident '(' [FormPars] ')' '{' {VarDecl} {Statement} '}'
-  -> lokalne var deklaracije su UNUTAR metoda, odmah posle '{'
+  Local variable declarations live inside the method body, right after '{'.
 */
 MethodDecl ::=
     (MethodDecl) MethRetAndName LPAREN FormParsOpt RPAREN LocalVarDeclList
@@ -238,7 +260,7 @@ FormParMore ::=
     | (FormParMore_e) /* epsilon */
     ;
 
-/* {VarDecl} u metodi: desno-rekurzivno */
+/* {VarDecl} inside a method: right-recursive */
 LocalVarDeclList ::=
       (LocalVarDeclList_rec) LocalVarDecl LocalVarDeclList
     | (LocalVarDeclList_e) /* epsilon */
@@ -248,12 +270,12 @@ LocalVarDecl ::=
     ;
 
 /* ---------------- STATEMENTS ---------------- */
-/* Block za ugnjezdene blokove u statementima */
+/* Block: for nested blocks inside statements */
 Block ::=
     (Block) LBRACE StatementList RBRACE
     ;
 
-/* {Statement} desno-rekurzivno */
+/* {Statement}: right-recursive */
 StatementList ::=
       (StatementList_rec) Statement StatementList
     | (StatementList_e) /* epsilon */
@@ -261,8 +283,8 @@ StatementList ::=
 
 Statement ::=
       (Statement_ds)       DesignatorStatement SEMICOLON
-    | (Statement_if)       IF LPAREN OrExpr RPAREN Statement ElseOpt
-    | (Statement_for)      FOR LPAREN ForInitOpt SEMICOLON ForCondOpt SEMICOLON ForStepOpt RPAREN LoopStart Statement
+    | (Statement_if)       IF LPAREN IfStart OrExpr RPAREN IfCond Statement ElseOpt
+    | (Statement_for)      FOR LPAREN ForInitOpt SEMICOLON ForCondStart ForCondOpt SEMICOLON ForStepMark ForStepOpt RPAREN LoopStart Statement ForAfterBody
     | (Statement_switch)   SWITCH LPAREN Expr RPAREN LBRACE SwitchStart CaseBlocks RBRACE
     | (Statement_break)    BREAK SEMICOLON
     | (Statement_continue) CONTINUE SEMICOLON
@@ -274,7 +296,25 @@ Statement ::=
     | (Statement_block)    Block
     ;
 
+/* The following nonterminals all reduce via a single epsilon alternative;
+   they exist purely as codegen hook points at fixed grammar positions (see
+   CodeGenerator's matching visit() methods for what each one does). */
 
+IfStart ::=
+    (IfStart) /* epsilon */
+    ;
+
+ForCondStart ::=
+    (ForCondStart) /* epsilon */
+    ;
+
+ForStepMark ::=
+    (ForStepMark) /* epsilon */
+    ;
+
+ForAfterBody ::=
+    (ForAfterBody) /* epsilon */
+    ;
 LoopStart ::=
     (LoopStart) /* epsilon */
 ;
@@ -290,13 +330,25 @@ CallEnd ::=
     (CallEnd) /* epsilon */
     ;
 
-
-ElseOpt ::=
-      (ElseOpt_yes) ELSE Statement
-    | (ElseOpt_no)  /* epsilon */
+MapExprStart ::=
+    (MapExprStart) /* epsilon */
     ;
 
-/* for opcioni delovi */
+ArithCtxStart ::=
+    (ArithCtxStart) /* epsilon */
+    ;
+
+IfCond ::=
+    (IfCond) /* epsilon */
+    ;
+
+ElseOpt ::= (Else_yes) ELSE ElseStart Statement
+          | (Else_no) ElseNo ;
+
+ElseStart ::= (ElseStart) /* epsilon */ ;
+ElseNo    ::= (ElseNo) /* epsilon */ ;
+
+/* optional parts of a for-loop's header */
 ForInitOpt ::=
       (ForInitOpt_yes) DesignatorStatement
     | (ForInitOpt_no)  /* epsilon */
@@ -323,27 +375,32 @@ CaseBlock ::=
     ;
 
 /* ---------------- DESIGNATOR + DS ---------------- */
-/* rekurzivni designator - mnogo pogodniji za codegen */
+/* Left-recursive designator - much more convenient for codegen than a
+   right-recursive one, since the base is always visited before its suffix. */
 Designator ::=
       (Designator_ident)  IDENT
-    | (Designator_index)  Designator LBRACKET Expr RBRACKET
+    | (Designator_index)  Designator LBRACKET ArithCtxStart Expr RBRACKET
     | (Designator_dot)    Designator DOT IDENT
     | (Designator_length) Designator DOT LENGTH
     ;
 
-/* DS: assign/call/inc/dec */
+/* DesignatorStatement: assign / call / inc / dec / map */
 DesignatorStatement ::=
       (DesignatorStatement_assign) Designator Assignop Expr
     | (DesignatorStatement_call)   Designator LPAREN CallStart ActParsOpt RPAREN CallEnd
     | (DesignatorStatement_inc)    Designator INC
     | (DesignatorStatement_dec)    Designator DEC
+    /* dst = src.map(ident => expr); MAP is its own keyword token (not IDENT),
+       so `Designator DOT {IDENT|LENGTH|MAP}` disambiguates with 1-token
+       lookahead, the same way LENGTH already does. */
+    | (DesignatorStatement_map)    Designator Assignop Designator DOT MAP LPAREN IDENT MapExprStart ARROW Expr RPAREN
     ;
 
 Assignop ::=
     (Assignop) ASSIGN
     ;
 
-/* actual params */
+/* actual parameters */
 ActParsOpt ::=
       (ActParsOpt_yes) ActPars
     | (ActParsOpt_no)  /* epsilon */
@@ -356,25 +413,40 @@ ActParsMore ::=
     | (ActParsMore_e)
     ;
 
-ActArg ::= (ActArg) Expr ;
+ActArg ::= (ActArg) ArithCtxStart Expr ;
 
 /* ---------------- EXPRESSIONS (full precedence via layers) ---------------- */
 /* Expr = OrExpr ? Expr : Expr | OrExpr */
 Expr ::=
-      (Expr_ternary) OrExpr QUESTION Expr COLON Expr
+      (Expr_ternary) OrExpr QUESTION TernaryThen Expr TernaryElse COLON Expr
     | (Expr_or)      OrExpr
+    ;
+
+TernaryThen ::=
+    (TernaryThen) /* epsilon */
+    ;
+
+TernaryElse ::=
+    (TernaryElse) /* epsilon */
     ;
 
 /* OrExpr = OrExpr || AndExpr | AndExpr */
 OrExpr ::=
-      (OrExpr_or)  OrExpr OR AndExpr
+      (OrExpr_or)  OrExpr OR OrJoin AndExpr
     | (OrExpr_and) AndExpr
     ;
 
-/* AndExpr = AndExpr && RelExpr | RelExpr */
 AndExpr ::=
-      (AndExpr_and) AndExpr AND RelExpr
+      (AndExpr_and) AndExpr AND AndJoin RelExpr
     | (AndExpr_rel) RelExpr
+    ;
+
+OrJoin ::=
+    (OrJoin) /* epsilon */
+    ;
+
+AndJoin ::=
+    (AndJoin) /* epsilon */
     ;
 
 /* RelExpr = AddExpr Relop AddExpr | AddExpr */
@@ -430,6 +502,6 @@ FactorCallOpt ::=
     ;
 
 NewArrayOpt ::=
-      (NewArrayOpt_arr) LBRACKET Expr RBRACKET
+      (NewArrayOpt_arr) LBRACKET ArithCtxStart Expr RBRACKET
     | (NewArrayOpt_obj) /* epsilon */
     ;

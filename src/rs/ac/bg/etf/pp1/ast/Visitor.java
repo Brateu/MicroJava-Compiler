@@ -1,6 +1,6 @@
 // generated with ast extension for cup
 // version 0.8
-// 24/2/2026 17:33:41
+// 20/7/2026 14:56:0
 
 
 package rs.ac.bg.etf.pp1.ast;
@@ -72,10 +72,14 @@ public interface Visitor {
     public void visit(Relop_eq Relop_eq);
     public void visit(RelExpr_add RelExpr_add);
     public void visit(RelExpr_rel RelExpr_rel);
+    public void visit(AndJoin AndJoin);
+    public void visit(OrJoin OrJoin);
     public void visit(AndExpr_rel AndExpr_rel);
     public void visit(AndExpr_and AndExpr_and);
     public void visit(OrExpr_and OrExpr_and);
     public void visit(OrExpr_or OrExpr_or);
+    public void visit(TernaryElse TernaryElse);
+    public void visit(TernaryThen TernaryThen);
     public void visit(Expr_or Expr_or);
     public void visit(Expr_ternary Expr_ternary);
     public void visit(ActArg ActArg);
@@ -85,6 +89,7 @@ public interface Visitor {
     public void visit(ActParsOpt_no ActParsOpt_no);
     public void visit(ActParsOpt_yes ActParsOpt_yes);
     public void visit(Assignop Assignop);
+    public void visit(DesignatorStatement_map DesignatorStatement_map);
     public void visit(DesignatorStatement_dec DesignatorStatement_dec);
     public void visit(DesignatorStatement_inc DesignatorStatement_inc);
     public void visit(DesignatorStatement_call DesignatorStatement_call);
@@ -102,12 +107,21 @@ public interface Visitor {
     public void visit(ForCondOpt_yes ForCondOpt_yes);
     public void visit(ForInitOpt_no ForInitOpt_no);
     public void visit(ForInitOpt_yes ForInitOpt_yes);
-    public void visit(ElseOpt_no ElseOpt_no);
-    public void visit(ElseOpt_yes ElseOpt_yes);
+    public void visit(ElseNo ElseNo);
+    public void visit(ElseStart ElseStart);
+    public void visit(Else_no Else_no);
+    public void visit(Else_yes Else_yes);
+    public void visit(IfCond IfCond);
+    public void visit(ArithCtxStart ArithCtxStart);
+    public void visit(MapExprStart MapExprStart);
     public void visit(CallEnd CallEnd);
     public void visit(CallStart CallStart);
     public void visit(SwitchStart SwitchStart);
     public void visit(LoopStart LoopStart);
+    public void visit(ForAfterBody ForAfterBody);
+    public void visit(ForStepMark ForStepMark);
+    public void visit(ForCondStart ForCondStart);
+    public void visit(IfStart IfStart);
     public void visit(Statement_block Statement_block);
     public void visit(Statement_print2 Statement_print2);
     public void visit(Statement_print1 Statement_print1);

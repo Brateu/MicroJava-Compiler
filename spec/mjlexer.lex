@@ -5,7 +5,7 @@ import java_cup.runtime.Symbol;
 %%
 %{
 	public static final int EOF = 0;
-    // ukljucivanje informacije o poziciji tokena
+    // includes line/column position info in the token
 	private Symbol new_symbol(int type) {
 		return new Symbol(type, yyline+1, yycolumn);
 	}
@@ -43,12 +43,13 @@ import java_cup.runtime.Symbol;
 "switch"        { return new_symbol(sym.SWITCH, yytext()); }
 "case"          { return new_symbol(sym.CASE, yytext()); }
 "length"        { return new_symbol(sym.LENGTH, yytext()); }
+"map"           { return new_symbol(sym.MAP, yytext()); }
 "new"           { return new_symbol(sym.NEW, yytext()); }
 "void"          { return new_symbol(sym.VOID, yytext()); }
 "const"         { return new_symbol(sym.CONST, yytext()); }
 "int"           { return new_symbol(sym.INT, yytext()); }
 "char"          { return new_symbol(sym.CHAR_T, yytext()); }
-"boolean"          { return new_symbol(sym.BOOL_T, yytext()); }
+"bool"          { return new_symbol(sym.BOOL_T, yytext()); }
 
 
 "+"			    { return new_symbol(sym.ADD, yytext()); }
@@ -69,6 +70,7 @@ import java_cup.runtime.Symbol;
 "."             { return new_symbol(sym.DOT, yytext()); }
 
 
+"=>"            { return new_symbol(sym.ARROW, yytext()); }
 "="			    { return new_symbol(sym.ASSIGN, yytext()); }
 "++"            { return new_symbol(sym.INC, yytext()); }
 "--"            { return new_symbol(sym.DEC, yytext()); }

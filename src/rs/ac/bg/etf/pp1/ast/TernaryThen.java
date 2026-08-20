@@ -1,13 +1,31 @@
 // generated with ast extension for cup
 // version 0.8
-// 24/2/2026 17:33:41
+// 20/7/2026 14:56:0
 
 
 package rs.ac.bg.etf.pp1.ast;
 
-public class ElseOpt_no extends ElseOpt {
+public class TernaryThen implements SyntaxNode {
 
-    public ElseOpt_no () {
+    private SyntaxNode parent;
+    private int line;
+    public TernaryThen () {
+    }
+
+    public SyntaxNode getParent() {
+        return parent;
+    }
+
+    public void setParent(SyntaxNode parent) {
+        this.parent=parent;
+    }
+
+    public int getLine() {
+        return line;
+    }
+
+    public void setLine(int line) {
+        this.line=line;
     }
 
     public void accept(Visitor visitor) {
@@ -28,10 +46,10 @@ public class ElseOpt_no extends ElseOpt {
     public String toString(String tab) {
         StringBuffer buffer=new StringBuffer();
         buffer.append(tab);
-        buffer.append("ElseOpt_no(\n");
+        buffer.append("TernaryThen(\n");
 
         buffer.append(tab);
-        buffer.append(") [ElseOpt_no]");
+        buffer.append(") [TernaryThen]");
         return buffer.toString();
     }
 }

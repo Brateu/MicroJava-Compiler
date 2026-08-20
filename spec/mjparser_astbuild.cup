@@ -14,18 +14,18 @@ parser code {:
     }
 
     public void syntax_error(Symbol cur_token) {
-        report_error("\nSintaksna greska", cur_token);
+        report_error("\nSyntax error", cur_token);
     }
 
     public void unrecovered_syntax_error(Symbol cur_token) throws java.lang.Exception {
-        report_fatal_error("Fatalna greska, parsiranje se ne moze nastaviti", cur_token);
+        report_fatal_error("Fatal error, parsing cannot continue", cur_token);
     }
 
     public void report_error(String message, Object info) {
         errorDetected = true;
         StringBuilder msg = new StringBuilder(message);
         if (info instanceof Symbol)
-            msg.append(" na liniji ").append(((Symbol)info).left);
+            msg.append(" at line ").append(((Symbol)info).left);
         log.error(msg.toString());
     }
 :}
@@ -44,9 +44,9 @@ scan with {:
 /* ---------------- TERMINALS ---------------- */
 terminal PROGRAM, CONST, ENUM, VOID;
 terminal PRINT, READ, RETURN, IF, ELSE, FOR, BREAK, CONTINUE, SWITCH, CASE;
-terminal NEW, LENGTH;
+terminal NEW, LENGTH, MAP;
 
-terminal ASSIGN, COMMA, SEMICOLON, COLON, DOT, QUESTION;
+terminal ASSIGN, ARROW, COMMA, SEMICOLON, COLON, DOT, QUESTION;
 terminal LPAREN, RPAREN, LBRACE, RBRACE, LBRACKET, RBRACKET;
 
 terminal ADD, SUB, MUL, DIV, MOD;
@@ -56,7 +56,7 @@ terminal EQ, NEQ, LT, LEQ, GT, GEQ;
 
 terminal NOT;
 
-/* TIPOVI kao posebni tokeni (mapiraj u lexer-u) */
+/* built-in types as dedicated keyword tokens (not resolved as plain identifiers) */
 terminal INT, CHAR_T, BOOL_T;
 
 terminal Character CHAR;
@@ -89,7 +89,7 @@ nonterminal FormPars FormPars;
 nonterminal FormPar FormPar;
 nonterminal FormParMore FormParMore;
 
-/* lokalne deklaracije u telu metode */
+/* local variable declarations inside a method body */
 nonterminal LocalVarDeclList LocalVarDeclList;
 
 nonterminal StatementList StatementList;
@@ -114,7 +114,7 @@ nonterminal CaseBlock CaseBlock;
 nonterminal LocalType LocalType;
 nonterminal LocalVarDecl LocalVarDecl;
 
-/* izrazi po slojevima */
+/* expressions, layered by operator precedence */
 nonterminal Relop Relop;
 nonterminal FactorCallOpt FactorCallOpt;
 nonterminal NewArrayOpt NewArrayOpt;
@@ -128,6 +128,32 @@ nonterminal SwitchStart SwitchStart;
 nonterminal CallStart CallStart;
 nonterminal CallEnd CallEnd;
 nonterminal ActArg ActArg;
+nonterminal IfCond IfCond;
+nonterminal ElseStart ElseStart;
+nonterminal ElseNo ElseNo;
+nonterminal OrJoin OrJoin;
+nonterminal AndJoin AndJoin;
+nonterminal IfStart IfStart;
+nonterminal ForCondStart ForCondStart ;
+nonterminal ForStepMark ForStepMark;
+nonterminal ForAfterBody ForAfterBody;
+
+/* Marks the position right before the map statement's transform expression,
+   so CodeGenerator can suppress its natural-position codegen and replay it
+   for real once per iteration inside its hand-built loop. */
+nonterminal MapExprStart MapExprStart;
+
+/* Marks the position right before an `Expr` used in a non-boolean role (array
+   index, call argument, `new T[Expr]` size). These reuse the same `Expr`
+   nonterminal that also implements boolean conditions further up the
+   precedence chain, so without this marker a condition's `inCondition` state
+   would incorrectly leak into a nested arithmetic sub-expression. */
+nonterminal ArithCtxStart ArithCtxStart;
+
+/* Bracket the ternary operator's then/else branches so CodeGenerator can jump
+   between them, mirroring how IfCond/ElseStart/ElseNo do it for `if`. */
+nonterminal TernaryThen TernaryThen;
+nonterminal TernaryElse TernaryElse;
 
 precedence left ELSE;
 
@@ -208,8 +234,10 @@ EnumItemMore ::=
 /* ---------------- TYPE ---------------- */
 /*
   Type:
-    - int/char/bool kao posebni tokeni (nema konflikta sa statement-ima)
-    - IDENT za user-type (enum ime, itd.)
+    - int/char/bool are dedicated keyword tokens (avoids grammar conflicts
+      with statements that would otherwise arise from treating them as
+      ordinary identifiers)
+    - IDENT for a user-defined type (enum name, etc.)
 */
 Type ::=
       (Type_int)   INT {: RESULT=new Type_int(); :}
@@ -234,7 +262,7 @@ MethodDeclList ::=
 /*
   MethodDecl:
     (Type|void) ident '(' [FormPars] ')' '{' {VarDecl} {Statement} '}'
-  -> lokalne var deklaracije su UNUTAR metoda, odmah posle '{'
+  Local variable declarations live inside the method body, right after '{'.
 */
 MethodDecl ::=
     (MethodDecl) MethRetAndName:M1 LPAREN FormParsOpt:F2 RPAREN LocalVarDeclList:L3
@@ -265,7 +293,7 @@ FormParMore ::=
     | (FormParMore_e) {: RESULT=new FormParMore_e(); :} /* epsilon */
     ;
 
-/* {VarDecl} u metodi: desno-rekurzivno */
+/* {VarDecl} inside a method: right-recursive */
 LocalVarDeclList ::=
       (LocalVarDeclList_rec) LocalVarDecl:L1 LocalVarDeclList:L2 {: RESULT=new LocalVarDeclList_rec(L1, L2); RESULT.setLine(L1left); :}
     | (LocalVarDeclList_e) {: RESULT=new LocalVarDeclList_e(); :} /* epsilon */
@@ -275,12 +303,12 @@ LocalVarDecl ::=
     ;
 
 /* ---------------- STATEMENTS ---------------- */
-/* Block za ugnjezdene blokove u statementima */
+/* Block: for nested blocks inside statements */
 Block ::=
     (Block) LBRACE StatementList:S1 RBRACE {: RESULT=new Block(S1); RESULT.setLine(S1left); :}
     ;
 
-/* {Statement} desno-rekurzivno */
+/* {Statement}: right-recursive */
 StatementList ::=
       (StatementList_rec) Statement:S1 StatementList:S2 {: RESULT=new StatementList_rec(S1, S2); RESULT.setLine(S1left); :}
     | (StatementList_e) {: RESULT=new StatementList_e(); :} /* epsilon */
@@ -288,8 +316,8 @@ StatementList ::=
 
 Statement ::=
       (Statement_ds)       DesignatorStatement:D1 SEMICOLON {: RESULT=new Statement_ds(D1); RESULT.setLine(D1left); :}
-    | (Statement_if)       IF LPAREN OrExpr:O1 RPAREN Statement:S2 ElseOpt:E3 {: RESULT=new Statement_if(O1, S2, E3); RESULT.setLine(O1left); :}
-    | (Statement_for)      FOR LPAREN ForInitOpt:F1 SEMICOLON ForCondOpt:F2 SEMICOLON ForStepOpt:F3 RPAREN LoopStart:L4 Statement:S5 {: RESULT=new Statement_for(F1, F2, F3, L4, S5); RESULT.setLine(F1left); :}
+    | (Statement_if)       IF LPAREN IfStart:I1 OrExpr:O2 RPAREN IfCond:I3 Statement:S4 ElseOpt:E5 {: RESULT=new Statement_if(I1, O2, I3, S4, E5); RESULT.setLine(I1left); :}
+    | (Statement_for)      FOR LPAREN ForInitOpt:F1 SEMICOLON ForCondStart:F2 ForCondOpt:F3 SEMICOLON ForStepMark:F4 ForStepOpt:F5 RPAREN LoopStart:L6 Statement:S7 ForAfterBody:F8 {: RESULT=new Statement_for(F1, F2, F3, F4, F5, L6, S7, F8); RESULT.setLine(F1left); :}
     | (Statement_switch)   SWITCH LPAREN Expr:E1 RPAREN LBRACE SwitchStart:S2 CaseBlocks:C3 RBRACE {: RESULT=new Statement_switch(E1, S2, C3); RESULT.setLine(E1left); :}
     | (Statement_break)    BREAK SEMICOLON {: RESULT=new Statement_break(); :}
     | (Statement_continue) CONTINUE SEMICOLON {: RESULT=new Statement_continue(); :}
@@ -301,7 +329,25 @@ Statement ::=
     | (Statement_block)    Block:B1 {: RESULT=new Statement_block(B1); RESULT.setLine(B1left); :}
     ;
 
+/* The following nonterminals all reduce via a single epsilon alternative;
+   they exist purely as codegen hook points at fixed grammar positions (see
+   CodeGenerator's matching visit() methods for what each one does). */
 
+IfStart ::=
+    (IfStart) {: RESULT=new IfStart(); :} /* epsilon */
+    ;
+
+ForCondStart ::=
+    (ForCondStart) {: RESULT=new ForCondStart(); :} /* epsilon */
+    ;
+
+ForStepMark ::=
+    (ForStepMark) {: RESULT=new ForStepMark(); :} /* epsilon */
+    ;
+
+ForAfterBody ::=
+    (ForAfterBody) {: RESULT=new ForAfterBody(); :} /* epsilon */
+    ;
 LoopStart ::=
     (LoopStart) {: RESULT=new LoopStart(); :} /* epsilon */
 ;
@@ -317,13 +363,25 @@ CallEnd ::=
     (CallEnd) {: RESULT=new CallEnd(); :} /* epsilon */
     ;
 
-
-ElseOpt ::=
-      (ElseOpt_yes) ELSE Statement:S1 {: RESULT=new ElseOpt_yes(S1); RESULT.setLine(S1left); :}
-    | (ElseOpt_no) {: RESULT=new ElseOpt_no(); :}  /* epsilon */
+MapExprStart ::=
+    (MapExprStart) {: RESULT=new MapExprStart(); :} /* epsilon */
     ;
 
-/* for opcioni delovi */
+ArithCtxStart ::=
+    (ArithCtxStart) {: RESULT=new ArithCtxStart(); :} /* epsilon */
+    ;
+
+IfCond ::=
+    (IfCond) {: RESULT=new IfCond(); :} /* epsilon */
+    ;
+
+ElseOpt ::= (Else_yes) ELSE ElseStart:E1 Statement:S2 {: RESULT=new Else_yes(E1, S2); RESULT.setLine(E1left); :}
+          | (Else_no) ElseNo:E1 {: RESULT=new Else_no(E1); RESULT.setLine(E1left); :} ;
+
+ElseStart ::= (ElseStart) {: RESULT=new ElseStart(); :} /* epsilon */ ;
+ElseNo    ::= (ElseNo) {: RESULT=new ElseNo(); :} /* epsilon */ ;
+
+/* optional parts of a for-loop's header */
 ForInitOpt ::=
       (ForInitOpt_yes) DesignatorStatement:D1 {: RESULT=new ForInitOpt_yes(D1); RESULT.setLine(D1left); :}
     | (ForInitOpt_no) {: RESULT=new ForInitOpt_no(); :}  /* epsilon */
@@ -350,29 +408,32 @@ CaseBlock ::=
     ;
 
 /* ---------------- DESIGNATOR + DS ---------------- */
-/* Designator = ident { "." ident | "." length | "[" Expr "]" } */
-/* ---------------- DESIGNATOR + DS ---------------- */
-/* rekurzivni designator - mnogo pogodniji za codegen */
+/* Left-recursive designator - much more convenient for codegen than a
+   right-recursive one, since the base is always visited before its suffix. */
 Designator ::=
       (Designator_ident)  IDENT:I1 {: RESULT=new Designator_ident(I1); RESULT.setLine(I1left); :}
-    | (Designator_index)  Designator:D1 LBRACKET Expr:E2 RBRACKET {: RESULT=new Designator_index(D1, E2); RESULT.setLine(D1left); :}
+    | (Designator_index)  Designator:D1 LBRACKET ArithCtxStart:A2 Expr:E3 RBRACKET {: RESULT=new Designator_index(D1, A2, E3); RESULT.setLine(D1left); :}
     | (Designator_dot)    Designator:D1 DOT IDENT:I2 {: RESULT=new Designator_dot(D1, I2); RESULT.setLine(D1left); :}
     | (Designator_length) Designator:D1 DOT LENGTH {: RESULT=new Designator_length(D1); RESULT.setLine(D1left); :}
     ;
 
-/* DS: assign/call/inc/dec */
+/* DesignatorStatement: assign / call / inc / dec / map */
 DesignatorStatement ::=
       (DesignatorStatement_assign) Designator:D1 Assignop:A2 Expr:E3 {: RESULT=new DesignatorStatement_assign(D1, A2, E3); RESULT.setLine(D1left); :}
     | (DesignatorStatement_call)   Designator:D1 LPAREN CallStart:C2 ActParsOpt:A3 RPAREN CallEnd:C4 {: RESULT=new DesignatorStatement_call(D1, C2, A3, C4); RESULT.setLine(D1left); :}
     | (DesignatorStatement_inc)    Designator:D1 INC {: RESULT=new DesignatorStatement_inc(D1); RESULT.setLine(D1left); :}
     | (DesignatorStatement_dec)    Designator:D1 DEC {: RESULT=new DesignatorStatement_dec(D1); RESULT.setLine(D1left); :}
+    /* dst = src.map(ident => expr); MAP is its own keyword token (not IDENT),
+       so `Designator DOT {IDENT|LENGTH|MAP}` disambiguates with 1-token
+       lookahead, the same way LENGTH already does. */
+    | (DesignatorStatement_map)    Designator:D1 Assignop:A2 Designator:D3 DOT MAP LPAREN IDENT:I4 MapExprStart:M5 ARROW Expr:E6 RPAREN {: RESULT=new DesignatorStatement_map(D1, A2, D3, I4, M5, E6); RESULT.setLine(D1left); :}
     ;
 
 Assignop ::=
     (Assignop) ASSIGN {: RESULT=new Assignop(); :}
     ;
 
-/* actual params */
+/* actual parameters */
 ActParsOpt ::=
       (ActParsOpt_yes) ActPars:A1 {: RESULT=new ActParsOpt_yes(A1); RESULT.setLine(A1left); :}
     | (ActParsOpt_no) {: RESULT=new ActParsOpt_no(); :}  /* epsilon */
@@ -385,25 +446,40 @@ ActParsMore ::=
     | (ActParsMore_e) {: RESULT=new ActParsMore_e(); :}
     ;
 
-ActArg ::= (ActArg) Expr:E1 {: RESULT=new ActArg(E1); RESULT.setLine(E1left); :} ;
+ActArg ::= (ActArg) ArithCtxStart:A1 Expr:E2 {: RESULT=new ActArg(A1, E2); RESULT.setLine(A1left); :} ;
 
 /* ---------------- EXPRESSIONS (full precedence via layers) ---------------- */
 /* Expr = OrExpr ? Expr : Expr | OrExpr */
 Expr ::=
-      (Expr_ternary) OrExpr:O1 QUESTION Expr:E2 COLON Expr:E3 {: RESULT=new Expr_ternary(O1, E2, E3); RESULT.setLine(O1left); :}
+      (Expr_ternary) OrExpr:O1 QUESTION TernaryThen:T2 Expr:E3 TernaryElse:T4 COLON Expr:E5 {: RESULT=new Expr_ternary(O1, T2, E3, T4, E5); RESULT.setLine(O1left); :}
     | (Expr_or)      OrExpr:O1 {: RESULT=new Expr_or(O1); RESULT.setLine(O1left); :}
+    ;
+
+TernaryThen ::=
+    (TernaryThen) {: RESULT=new TernaryThen(); :} /* epsilon */
+    ;
+
+TernaryElse ::=
+    (TernaryElse) {: RESULT=new TernaryElse(); :} /* epsilon */
     ;
 
 /* OrExpr = OrExpr || AndExpr | AndExpr */
 OrExpr ::=
-      (OrExpr_or)  OrExpr:O1 OR AndExpr:A2 {: RESULT=new OrExpr_or(O1, A2); RESULT.setLine(O1left); :}
+      (OrExpr_or)  OrExpr:O1 OR OrJoin:O2 AndExpr:A3 {: RESULT=new OrExpr_or(O1, O2, A3); RESULT.setLine(O1left); :}
     | (OrExpr_and) AndExpr:A1 {: RESULT=new OrExpr_and(A1); RESULT.setLine(A1left); :}
     ;
 
-/* AndExpr = AndExpr && RelExpr | RelExpr */
 AndExpr ::=
-      (AndExpr_and) AndExpr:A1 AND RelExpr:R2 {: RESULT=new AndExpr_and(A1, R2); RESULT.setLine(A1left); :}
+      (AndExpr_and) AndExpr:A1 AND AndJoin:A2 RelExpr:R3 {: RESULT=new AndExpr_and(A1, A2, R3); RESULT.setLine(A1left); :}
     | (AndExpr_rel) RelExpr:R1 {: RESULT=new AndExpr_rel(R1); RESULT.setLine(R1left); :}
+    ;
+
+OrJoin ::=
+    (OrJoin) {: RESULT=new OrJoin(); :} /* epsilon */
+    ;
+
+AndJoin ::=
+    (AndJoin) {: RESULT=new AndJoin(); :} /* epsilon */
     ;
 
 /* RelExpr = AddExpr Relop AddExpr | AddExpr */
@@ -459,6 +535,6 @@ FactorCallOpt ::=
     ;
 
 NewArrayOpt ::=
-      (NewArrayOpt_arr) LBRACKET Expr:E1 RBRACKET {: RESULT=new NewArrayOpt_arr(E1); RESULT.setLine(E1left); :}
+      (NewArrayOpt_arr) LBRACKET ArithCtxStart:A1 Expr:E2 RBRACKET {: RESULT=new NewArrayOpt_arr(A1, E2); RESULT.setLine(A1left); :}
     | (NewArrayOpt_obj) {: RESULT=new NewArrayOpt_obj(); :} /* epsilon */
     ;

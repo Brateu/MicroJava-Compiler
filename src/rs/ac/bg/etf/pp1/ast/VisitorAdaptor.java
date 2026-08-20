@@ -1,6 +1,6 @@
 // generated with ast extension for cup
 // version 0.8
-// 24/2/2026 17:33:41
+// 20/7/2026 14:56:0
 
 
 package rs.ac.bg.etf.pp1.ast;
@@ -72,10 +72,14 @@ public abstract class VisitorAdaptor implements Visitor {
     public void visit(Relop_eq Relop_eq) { visit(); }
     public void visit(RelExpr_add RelExpr_add) { visit(); }
     public void visit(RelExpr_rel RelExpr_rel) { visit(); }
+    public void visit(AndJoin AndJoin) { visit(); }
+    public void visit(OrJoin OrJoin) { visit(); }
     public void visit(AndExpr_rel AndExpr_rel) { visit(); }
     public void visit(AndExpr_and AndExpr_and) { visit(); }
     public void visit(OrExpr_and OrExpr_and) { visit(); }
     public void visit(OrExpr_or OrExpr_or) { visit(); }
+    public void visit(TernaryElse TernaryElse) { visit(); }
+    public void visit(TernaryThen TernaryThen) { visit(); }
     public void visit(Expr_or Expr_or) { visit(); }
     public void visit(Expr_ternary Expr_ternary) { visit(); }
     public void visit(ActArg ActArg) { visit(); }
@@ -85,6 +89,7 @@ public abstract class VisitorAdaptor implements Visitor {
     public void visit(ActParsOpt_no ActParsOpt_no) { visit(); }
     public void visit(ActParsOpt_yes ActParsOpt_yes) { visit(); }
     public void visit(Assignop Assignop) { visit(); }
+    public void visit(DesignatorStatement_map DesignatorStatement_map) { visit(); }
     public void visit(DesignatorStatement_dec DesignatorStatement_dec) { visit(); }
     public void visit(DesignatorStatement_inc DesignatorStatement_inc) { visit(); }
     public void visit(DesignatorStatement_call DesignatorStatement_call) { visit(); }
@@ -102,12 +107,21 @@ public abstract class VisitorAdaptor implements Visitor {
     public void visit(ForCondOpt_yes ForCondOpt_yes) { visit(); }
     public void visit(ForInitOpt_no ForInitOpt_no) { visit(); }
     public void visit(ForInitOpt_yes ForInitOpt_yes) { visit(); }
-    public void visit(ElseOpt_no ElseOpt_no) { visit(); }
-    public void visit(ElseOpt_yes ElseOpt_yes) { visit(); }
+    public void visit(ElseNo ElseNo) { visit(); }
+    public void visit(ElseStart ElseStart) { visit(); }
+    public void visit(Else_no Else_no) { visit(); }
+    public void visit(Else_yes Else_yes) { visit(); }
+    public void visit(IfCond IfCond) { visit(); }
+    public void visit(ArithCtxStart ArithCtxStart) { visit(); }
+    public void visit(MapExprStart MapExprStart) { visit(); }
     public void visit(CallEnd CallEnd) { visit(); }
     public void visit(CallStart CallStart) { visit(); }
     public void visit(SwitchStart SwitchStart) { visit(); }
     public void visit(LoopStart LoopStart) { visit(); }
+    public void visit(ForAfterBody ForAfterBody) { visit(); }
+    public void visit(ForStepMark ForStepMark) { visit(); }
+    public void visit(ForCondStart ForCondStart) { visit(); }
+    public void visit(IfStart IfStart) { visit(); }
     public void visit(Statement_block Statement_block) { visit(); }
     public void visit(Statement_print2 Statement_print2) { visit(); }
     public void visit(Statement_print1 Statement_print1) { visit(); }

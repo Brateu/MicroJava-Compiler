@@ -8,6 +8,13 @@ import rs.etf.pp1.symboltable.concepts.Struct;
 
 import java.util.*;
 
+/**
+ * Walks the AST produced by the parser, populating the symbol table and
+ * checking every context condition from the MJ language spec. Each
+ * Designator/Expr-family node stashes its resolved {@code Obj}/{@code Struct}
+ * on itself ({@code node.obj} / {@code node.struct}) as it is visited
+ * bottom-up, so parent nodes can read their children's results directly.
+ */
 public class SemAnalyzer extends VisitorAdaptor {
 
     private boolean errorDetected = false;
@@ -20,7 +27,7 @@ public class SemAnalyzer extends VisitorAdaptor {
     private final Struct booleanType = Tab.find("boolean").getType();
     private Obj mainMethod;
 
-    private Obj currentEnumTypeObj = null;   // Obj.Type za enum (npr. Broj)
+    private Obj currentEnumTypeObj = null;
     private String currentEnumName = null;
     private int enumNextValue = 0;
     private Integer enumAssignedValue = null;
@@ -34,47 +41,64 @@ public class SemAnalyzer extends VisitorAdaptor {
     private int switchDepth = 0;
     private HashSet<Integer> caseLabels = null;
 
-    private Obj callTarget = null;             // metoda koju pozivamo
-    private ArrayList<Struct> actArgTypes = null; // tipovi stvarnih argumenata, redom
+    // map statement: hidden loop-index local created here (while the enclosing
+    // method's scope is still open) so codegen's `enter` sees it in the local
+    // count; stashed here since DesignatorStatement nodes carry no .obj field
+    // of their own, and codegen runs as a separate pass over the same AST.
+    private int mapCounter = 0;
+    /** Hidden loop-index {@code Obj} for each map statement, keyed by AST node
+     *  identity so {@link CodeGenerator} can retrieve it in its own pass. */
+    public static final Map<SyntaxNode, Obj> mapLoopVars = new IdentityHashMap<>();
+    // Tab.find(ident) isn't re-resolvable during the codegen pass (scopes are
+    // already closed by then), so stash the resolved ident Obj here too.
+    /** Resolved {@code ident} variable {@code Obj} for each map statement. */
+    public static final Map<SyntaxNode, Obj> mapIdentVars = new IdentityHashMap<>();
 
-    private Obj pendingCallTarget = null;      // meta poziva (metoda)
-    private ArrayList<Struct> pendingArgs = null; // argumenti za taj poziv
-
+    /** Accumulates a call's target and actual-argument types while its
+     *  {@code ActPars} are visited, between {@code CallStart} and {@code CallEnd}. */
     private static class CallFrame {
-        Obj target;                 // metoda koja se poziva
-        ArrayList<Struct> args = new ArrayList<>(); // tipovi argumenata
+        Obj target;
+        ArrayList<Struct> args = new ArrayList<>();
         CallFrame() {}
     }
 
-    private Deque<CallFrame> callStack = new ArrayDeque<>();
-
-
+    private final Deque<CallFrame> callStack = new ArrayDeque<>();
 
     Logger log = Logger.getLogger(getClass());
 
+    /** Records a semantic error and logs it, with the source line if known. */
     public void report_error(String message, SyntaxNode info) {
         errorDetected = true;
         StringBuilder msg = new StringBuilder(message);
         int line = (info == null) ? 0: info.getLine();
         if (line != 0)
-            msg.append (" na liniji ").append(line);
+            msg.append(" at line ").append(line);
         log.error(msg.toString());
     }
 
+    /** Logs an informational message, with the source line if known. */
     public void report_info(String message, SyntaxNode info) {
         StringBuilder msg = new StringBuilder(message);
         int line = (info == null) ? 0: info.getLine();
         if (line != 0)
-            msg.append (" na liniji ").append(line);
+            msg.append(" at line ").append(line);
         log.info(msg.toString());
     }
 
+    /** True if no semantic error has been reported so far. */
     public boolean passed() {
         return !errorDetected;
     }
 
-    //HELPER
+    // ---- helpers ----
 
+    /**
+     * Checks a call to one of the predeclared standard procedures
+     * ({@code chr}/{@code ord}/{@code len}) by name, since they have no
+     * regular formal-parameter list to validate against. Returns false (and
+     * does nothing) if {@code target} isn't one of them, so the caller falls
+     * through to ordinary user-method argument checking.
+     */
     private boolean checkStandardCall(Obj target, ArrayList<Struct> args, SyntaxNode where) {
         if (target == null || target == Tab.noObj) return false;
 
@@ -83,37 +107,37 @@ public class SemAnalyzer extends VisitorAdaptor {
 
         if ("chr".equals(name)) {
             if (got != 1) {
-                report_error("chr ocekuje tacno 1 argument", where);
+                report_error("chr expects exactly 1 argument", where);
                 return true;
             }
             Struct a0 = args.get(0);
             if (!equiv(a0, Tab.intType)) {
-                report_error("chr(e): e mora biti tipa int (dobijeno " + typeToString(a0) + ")", where);
+                report_error("chr(e): e must be of type int (got " + typeToString(a0) + ")", where);
             }
             return true;
         }
 
         if ("ord".equals(name)) {
             if (got != 1) {
-                report_error("ord ocekuje tacno 1 argument", where);
+                report_error("ord expects exactly 1 argument", where);
                 return true;
             }
             Struct a0 = args.get(0);
             if (!equiv(a0, Tab.charType)) {
-                report_error("ord(c): c mora biti tipa char (dobijeno " + typeToString(a0) + ")", where);
+                report_error("ord(c): c must be of type char (got " + typeToString(a0) + ")", where);
             }
             return true;
         }
 
         if ("len".equals(name)) {
             if (got != 1) {
-                report_error("len ocekuje tacno 1 argument", where);
+                report_error("len expects exactly 1 argument", where);
                 return true;
             }
             Struct a0 = args.get(0);
-            if (a0 == null || a0 == Tab.noType) return true; // vec imas gresku gore
+            if (a0 == null || a0 == Tab.noType) return true; // already reported above
             if (a0.getKind() != Struct.Array) {
-                report_error("len(a): a mora biti niz (dobijeno " + typeToString(a0) + ")", where);
+                report_error("len(a): a must be an array (got " + typeToString(a0) + ")", where);
             }
             return true;
         }
@@ -121,6 +145,9 @@ public class SemAnalyzer extends VisitorAdaptor {
         return false;
     }
 
+    /** Type equivalence: same type, or arrays whose element types are
+     *  themselves equivalent (recursively). Used wherever the spec calls for
+     *  "the same type" rather than assignment-compatibility. */
     private boolean equiv(Struct a, Struct b) {
         if (a == null || b == null) return false;
         if (a == Tab.noType || b == Tab.noType) return false;
@@ -128,173 +155,194 @@ public class SemAnalyzer extends VisitorAdaptor {
         if (a.getKind() == Struct.Array && b.getKind() == Struct.Array) {
             return equiv(a.getElemType(), b.getElemType());
         }
-        return a.equals(b); // ili a == b ako hoćeš strože
+        return a.equals(b);
     }
 
-    //PROGRAM
+    /** Renders a type for error messages. */
+    private String typeToString(Struct t) {
+        if (t == null || t == Tab.noType) return "notype";
+        if (t == Tab.intType) return "int";
+        if (t == Tab.charType) return "char";
+        if (t == booleanType) return "boolean";
+
+        if (t.getKind() == Struct.Array) {
+            return typeToString(t.getElemType()) + "[]";
+        }
+
+        if (t.getKind() == Struct.Enum) {
+            for (Obj o : Tab.currentScope().values()) {
+                if (o.getKind() == Obj.Type && o.getType() == t) return o.getName();
+            }
+            return "enum";
+        }
+
+        return "type(kind=" + t.getKind() + ")";
+    }
+
+    // ---- program ----
+
+    /** Inserts the program name as a `Prog` symbol and opens its global scope. */
     @Override
     public void visit(ProgramName programName) {
         currentProg = Tab.insert(Obj.Prog, programName.getI1(), Tab.noType);
         Tab.openScope();
     }
 
+    /** Closes the global scope and requires a parameterless `main` to exist. */
     @Override
     public void visit(Program program) {
-        this.nVars =  Tab.currentScope().getnVars();
+        this.nVars = Tab.currentScope().getnVars();
         Tab.chainLocalSymbols(currentProg);
         Tab.closeScope();
         currentProg = null;
-        if(mainMethod == null || mainMethod.getLevel() > 0){
-            report_error("Metoda 'main' nije definisana", program);
+        if (mainMethod == null || mainMethod.getLevel() > 0) {
+            report_error("Method 'main' is not defined", program);
         }
     }
 
-    //CONSTANTS
+    // ---- constants ----
+
+    /** `const Type ident = value;` */
     @Override
     public void visit(ConstDecl constDecl) {
         Obj con = Tab.currentScope().findSymbol(constDecl.getI2());
 
         if (con == null || con == Tab.noObj) {
             if (constantType == null) {
-                report_error("Interna greska: nema tipa konstante", constDecl);
+                report_error("Internal error: constant has no type", constDecl);
                 return;
             }
             if (constantType.assignableTo(currentType)) {
                 con = Tab.insert(Obj.Con, constDecl.getI2(), currentType);
                 if (con != null) con.setAdr(constant);
             } else {
-                report_error("Tipovi nisu kompatibilni", constDecl);
+                report_error("Incompatible types", constDecl);
             }
         } else {
-            report_error("Konstanta '" + constDecl.getI2() + "' vec postoji", constDecl);
+            report_error("Constant '" + constDecl.getI2() + "' already exists", constDecl);
         }
     }
 
     @Override
-    public void visit(Constant_num constantNum){
+    public void visit(Constant_num constantNum) {
         constant = constantNum.getN1();
         constantType = Tab.intType;
     }
 
     @Override
-    public void visit(Constant_char constantChar){
+    public void visit(Constant_char constantChar) {
         constant = Integer.valueOf(constantChar.getC1());
         constantType = Tab.charType;
     }
 
     @Override
-    public void visit(Constant_bool constantBool){
+    public void visit(Constant_bool constantBool) {
         constant = constantBool.getB1();
         constantType = booleanType;
     }
 
+    /** Additional `, ident = value` in a multi-constant `const` declaration. */
     @Override
     public void visit(ConstInitMore_comma constInitMore) {
         String name = constInitMore.getI1();
         Obj con = Tab.currentScope().findSymbol(name);
         if (con == null || con == Tab.noObj) {
             if (constantType == null) {
-                report_error("Interna greska: nema tipa konstante", constInitMore);
+                report_error("Internal error: constant has no type", constInitMore);
                 return;
             }
             if (constantType.assignableTo(currentType)) {
                 con = Tab.insert(Obj.Con, name, currentType);
                 if (con != null) con.setAdr(constant);
             } else {
-                report_error("Tipovi nisu kompatibilni za konstantu '" + name + "'", constInitMore);
+                report_error("Incompatible types for constant '" + name + "'", constInitMore);
             }
-        }
-        else{
-            report_error("Konstanta '" + name + "' vec postoji", constInitMore);
+        } else {
+            report_error("Constant '" + name + "' already exists", constInitMore);
         }
     }
 
-    //TYPES
+    // ---- types ----
+
     @Override
-    public void visit(Type_bool typeBool){
+    public void visit(Type_bool typeBool) {
         Obj typeBoolObj = Tab.find("boolean");
         if (typeBoolObj == Tab.noObj) {
-            report_error("Ne postojeci tip'", typeBool);
+            report_error("Unknown type", typeBool);
             currentType = Tab.noType;
-        }
-        else if(typeBoolObj.getKind() != Obj.Type) {
-            report_error("Tip '" + typeBool + "' nije tip", typeBool);
+        } else if (typeBoolObj.getKind() != Obj.Type) {
+            report_error("'" + typeBool + "' is not a type", typeBool);
             currentType = Tab.noType;
-        }
-        else{
+        } else {
             currentType = typeBoolObj.getType();
         }
     }
 
     @Override
-    public void visit(Type_int typeInt){
+    public void visit(Type_int typeInt) {
         Obj typeIntObj = Tab.find("int");
         if (typeIntObj == Tab.noObj) {
-            report_error("Ne postojeci tip'", typeInt);
+            report_error("Unknown type", typeInt);
             typeInt.struct = currentType = Tab.noType;
-        }
-        else if(typeIntObj.getKind() != Obj.Type) {
-            report_error("Tip '" + typeInt + "' nije tip", typeInt);
+        } else if (typeIntObj.getKind() != Obj.Type) {
+            report_error("'" + typeInt + "' is not a type", typeInt);
             typeInt.struct = currentType = Tab.noType;
-        }
-        else{
+        } else {
             typeInt.struct = currentType = typeIntObj.getType();
         }
     }
 
     @Override
-    public void visit(Type_char typeChar){
+    public void visit(Type_char typeChar) {
         Obj typeCharObj = Tab.find("char");
         if (typeCharObj == Tab.noObj) {
-            report_error("Ne postojeci tip'", typeChar);
+            report_error("Unknown type", typeChar);
             typeChar.struct = currentType = Tab.noType;
-        }
-        else if(typeCharObj.getKind() != Obj.Type) {
-            report_error("Tip '" + typeChar + "' nije tip", typeChar);
+        } else if (typeCharObj.getKind() != Obj.Type) {
+            report_error("'" + typeChar + "' is not a type", typeChar);
             typeChar.struct = currentType = Tab.noType;
-        }
-        else{
+        } else {
             typeChar.struct = currentType = typeCharObj.getType();
         }
     }
 
+    /** A user-defined type name (only enum types reach here at B level). */
     @Override
-    public void visit(Type_ident typeIdent){
+    public void visit(Type_ident typeIdent) {
         Obj typeIdentObj = Tab.find(typeIdent.getI1());
         if (typeIdentObj == Tab.noObj) {
-            report_error("Ne postojeci tip'", typeIdent);
+            report_error("Unknown type", typeIdent);
             typeIdent.struct = currentType = Tab.noType;
-        }
-        else if(typeIdentObj.getKind() != Obj.Type) {
-            report_error("Tip '" + typeIdent + "' nije tip", typeIdent);
+        } else if (typeIdentObj.getKind() != Obj.Type) {
+            report_error("'" + typeIdent + "' is not a type", typeIdent);
             typeIdent.struct = currentType = Tab.noType;
-        }
-        else{
+        } else {
             typeIdent.struct = currentType = typeIdentObj.getType();
         }
     }
 
-    //VARIABLES
+    // ---- variables ----
+
+    /** A plain (non-array) variable in a `VarDecl`. */
     @Override
     public void visit(VarItem_var varItem_var) {
-        if(currentType == null) currentType = Tab.noType;
+        if (currentType == null) currentType = Tab.noType;
         Obj var = Tab.currentScope().findSymbol(varItem_var.getI1());
         if (var == null || var == Tab.noObj) {
-
             var = Tab.insert(Obj.Var, varItem_var.getI1(), currentType);
         } else {
-            report_error("Varijabla '" + varItem_var.getI1() + "' vec postoji", varItem_var);
+            report_error("Variable '" + varItem_var.getI1() + "' already exists", varItem_var);
         }
     }
 
+    /** An array variable (`Type ident[]`) in a `VarDecl`. */
     @Override
     public void visit(VarItem_arr varItem_arr) {
         Obj var = Tab.currentScope().findSymbol(varItem_arr.getI1());
         if (var == null || var == Tab.noObj) {
             var = Tab.insert(Obj.Var, varItem_arr.getI1(), new Struct(Struct.Array, currentType));
         } else {
-            report_error("Varijabla '" + varItem_arr.getI1() + "' vec postoji", varItem_arr);
-
+            report_error("Variable '" + varItem_arr.getI1() + "' already exists", varItem_arr);
         }
     }
 
@@ -312,30 +360,35 @@ public class SemAnalyzer extends VisitorAdaptor {
     public void visit(LocalType_bool n) {
         currentType = booleanType;
     }
+
     @Override
     public void visit(LocalVarDecl n) {
-        // ništa specijalno, ali dobro mesto da validiraš currentType != null
         if (currentType == null) currentType = Tab.noType;
     }
-    //METHODS
 
+    // ---- methods ----
+
+    /**
+     * End of a method body: `main` must be void with no arguments, a
+     * non-void method must have returned a value, then closes the method's scope.
+     */
     @Override
     public void visit(MethodDecl methodDecl) {
 
         if (currentMethod != null && "main".equals(currentMethod.getName())) {
             if (currentMethod.getType() != Tab.noType) {
-                report_error("Metoda 'main' mora biti deklarisana kao void", methodDecl);
+                report_error("Method 'main' must be declared void", methodDecl);
             }
             if (currentMethod.getLevel() != 0) {
-                report_error("Metoda 'main' mora biti bez argumenata", methodDecl);
+                report_error("Method 'main' must take no arguments", methodDecl);
             }
         }
         if (currentMethod != null && currentMethod.getType() != Tab.noType && !returnHappened) {
-            report_error("Metoda '" + currentMethod.getName() + "' mora imati return sa povratnom vrednosti", methodDecl);
+            report_error("Method '" + currentMethod.getName() + "' must return a value", methodDecl);
         }
 
         if (currentMethod == null) {
-            report_error("Interna greska: currentMethod je null u MethodDecl", methodDecl);
+            report_error("Internal error: currentMethod is null in MethodDecl", methodDecl);
             Tab.closeScope();
             return;
         }
@@ -347,6 +400,7 @@ public class SemAnalyzer extends VisitorAdaptor {
         returnWithValue = false;
     }
 
+    /** `void ident(...)`: inserts the method and opens its scope. */
     @Override
     public void visit(MethRetAndName_void methRetAndName_void) {
         returnHappened = false;
@@ -354,11 +408,12 @@ public class SemAnalyzer extends VisitorAdaptor {
         currentMethod = Tab.insert(Obj.Meth, methRetAndName_void.getI1(), Tab.noType);
         methRetAndName_void.obj = currentMethod;
         Tab.openScope();
-        if(methRetAndName_void.getI1().equalsIgnoreCase("main")){
+        if (methRetAndName_void.getI1().equalsIgnoreCase("main")) {
             mainMethod = currentMethod;
         }
     }
 
+    /** `Type ident(...)`: inserts the method and opens its scope. */
     @Override
     public void visit(MethRetAndName_type methRetAndName_type) {
         returnHappened = false;
@@ -366,43 +421,19 @@ public class SemAnalyzer extends VisitorAdaptor {
         currentMethod = Tab.insert(Obj.Meth, methRetAndName_type.getI2(), currentType);
         methRetAndName_type.obj = currentMethod;
         Tab.openScope();
-
-
     }
 
-    private String typeToString(Struct t) {
-        if (t == null || t == Tab.noType) return "notype";
-        if (t == Tab.intType) return "int";
-        if (t == Tab.charType) return "char";
-        if (t == booleanType) return "boolean";
+    // ---- formal parameters ----
 
-        if (t.getKind() == Struct.Array) {
-            return typeToString(t.getElemType()) + "[]";
-        }
-
-        if (t.getKind() == Struct.Enum) {
-            // enum ime ne stoji direktno u Struct-u, nego u Obj.Type u tabeli simbola
-            // pa ga nađemo tako što prođemo kroz globalni scope
-            for (Obj o : Tab.currentScope().values()) { // ako values() postoji kod tebe
-                if (o.getKind() == Obj.Type && o.getType() == t) return o.getName();
-            }
-            return "enum";
-        }
-
-        return "type(kind=" + t.getKind() + ")";
-    }
-
-
-
-    //FORMAL PARAMETERS
-
+    /** A plain (non-array) formal parameter; its `fpPos` also becomes the
+     *  method's arity (`Obj.Level`) so far. */
     @Override
     public void visit(FormPar_var formPar_var) {
         Obj var = null;
 
-        if(currentMethod == null){
-            report_error("Interna greska: nema metode", formPar_var);
-        }else {
+        if (currentMethod == null) {
+            report_error("Internal error: no enclosing method", formPar_var);
+        } else {
             var = Tab.currentScope().findSymbol(formPar_var.getI2());
         }
         if (var == null || var == Tab.noObj) {
@@ -411,18 +442,18 @@ public class SemAnalyzer extends VisitorAdaptor {
             var.setFpPos(fp);
             currentMethod.setLevel(fp);
         } else {
-            report_error("Formalni parametar '" + formPar_var.getI2() + "' vec postoji", formPar_var);
-
+            report_error("Formal parameter '" + formPar_var.getI2() + "' already exists", formPar_var);
         }
     }
 
+    /** An array formal parameter, mirroring {@link #visit(FormPar_var)}. */
     @Override
     public void visit(FormPar_arr formPar_arr) {
         Obj var = null;
 
-        if(currentMethod == null){
-            report_error("Interna greska: nema metode", formPar_arr);
-        }else {
+        if (currentMethod == null) {
+            report_error("Internal error: no enclosing method", formPar_arr);
+        } else {
             var = Tab.currentScope().findSymbol(formPar_arr.getI2());
         }
         if (var == null || var == Tab.noObj) {
@@ -431,36 +462,32 @@ public class SemAnalyzer extends VisitorAdaptor {
             var.setFpPos(fp);
             currentMethod.setLevel(fp);
         } else {
-            report_error("Formalni parametar '" + formPar_arr.getI2() + "' vec postoji", formPar_arr);
-
+            report_error("Formal parameter '" + formPar_arr.getI2() + "' already exists", formPar_arr);
         }
     }
 
-    //ENUMS
+    // ---- enums ----
 
+    /** `enum ident {` - inserts the enum as a type and opens a scope for its constants. */
     @Override
     public void visit(EnumName en) {
         currentEnumName = en.getI1();
 
-        // Provera da li enum tip vec postoji u trenutnom scope-u (program scope)
         Obj exists = Tab.currentScope().findSymbol(currentEnumName);
         if (exists != null && exists != Tab.noObj) {
-            report_error("Enum '" + currentEnumName + "' vec postoji", en);
+            report_error("Enum '" + currentEnumName + "' already exists", en);
             currentEnumName = null;
             currentEnumTypeObj = null;
             enumScopeOpened = false;
             return;
         }
 
-        // Ubaci enum kao tip
         Struct enumStruct = new Struct(Struct.Enum);
         currentEnumTypeObj = Tab.insert(Obj.Type, currentEnumName, enumStruct);
 
-        // Otvori scope samo za konstante ovog enum-a
         Tab.openScope();
         enumScopeOpened = true;
 
-        // Reset stanja za vrednosti
         enumNextValue = 0;
         enumAssignedValue = null;
         enumUsedValues.clear();
@@ -476,6 +503,11 @@ public class SemAnalyzer extends VisitorAdaptor {
         enumAssignedValue = null;
     }
 
+    /**
+     * One `ident [= numConst]` inside an enum: assigns it the explicit value,
+     * or the previous constant's value + 1 (0 if it's the first), enforcing
+     * both name and value uniqueness within this enum.
+     */
     @Override
     public void visit(EnumItem item) {
         if (!enumScopeOpened || currentEnumTypeObj == null) return;
@@ -483,20 +515,17 @@ public class SemAnalyzer extends VisitorAdaptor {
         String constName = item.getI1();
         int val = (enumAssignedValue != null) ? enumAssignedValue : enumNextValue;
 
-        // (1) Ime konstante ne sme da se ponovi unutar ISTOG enum-a
         Obj ex = Tab.currentScope().findSymbol(constName);
         if (ex != null && ex != Tab.noObj) {
-            report_error("Enum konstanta '" + constName + "' vec postoji u '" + currentEnumName + "'", item);
+            report_error("Enum constant '" + constName + "' already exists in '" + currentEnumName + "'", item);
             return;
         }
 
-        // (2) Vrednost mora biti jedinstvena unutar ISTOG enum-a
         if (enumUsedValues.contains(val)) {
-            report_error("Vrednost " + val + " vec postoji u enum-u '" + currentEnumName + "'", item);
+            report_error("Value " + val + " already used in enum '" + currentEnumName + "'", item);
             return;
         }
 
-        // Upisi konstantu u ENUM scope kao Obj.Con tipa int
         Obj con = Tab.insert(Obj.Con, constName, Tab.intType);
         con.setAdr(val);
 
@@ -505,11 +534,10 @@ public class SemAnalyzer extends VisitorAdaptor {
         enumAssignedValue = null;
     }
 
+    /** `}` closing an enum: chains its constants and closes its scope. */
     @Override
     public void visit(EnumDecl e) {
-        // zatvori scope samo ako je otvoren
         if (enumScopeOpened) {
-            // "zakaci" konstante kao lokalne simbole enum tipa
             if (currentEnumTypeObj != null) {
                 Tab.chainLocalSymbols(currentEnumTypeObj);
             }
@@ -524,17 +552,17 @@ public class SemAnalyzer extends VisitorAdaptor {
         enumUsedValues.clear();
     }
 
-    //Context conditions
-
-    //FACTOR
+    // ---- factor ----
 
     @Override
-    public void visit(Factor_num n)  { n.struct = Tab.intType; }
+    public void visit(Factor_num n) { n.struct = Tab.intType; }
     @Override
     public void visit(Factor_char n) { n.struct = Tab.charType; }
     @Override
     public void visit(Factor_bool n) { n.struct = booleanType; }
 
+    /** A designator used as a factor: either a call (records the call's
+     *  target for {@link #visit(CallEnd)}) or a plain value. */
     @Override
     public void visit(Factor_des f) {
         Obj o = f.getDesignator().obj;
@@ -544,20 +572,24 @@ public class SemAnalyzer extends VisitorAdaptor {
         }
 
         if (f.getFactorCallOpt() instanceof FactorCallOpt_call) {
-            // Designator(...) kao poziv funkcije/metode
             if (o.getKind() != Obj.Meth) {
-                report_error("Poziv je dozvoljen samo nad metodom", f);
+                report_error("Only a method can be called", f);
                 f.struct = Tab.noType;
             } else {
-                // upisi target u top frame
                 if (!callStack.isEmpty()) callStack.peek().target = o;
-                f.struct = o.getType(); // tip faktora je povratni tip metode
+                f.struct = o.getType();
             }
         } else {
-            // Designator kao vrednost
             f.struct = o.getType();
         }
     }
+
+    /**
+     * End of a call's actual parameter list: validates argument count and
+     * per-position assignment-compatibility against the target's formal
+     * parameters (ordered by {@code fpPos}), after special-casing the
+     * predeclared {@code chr}/{@code ord}/{@code len} procedures.
+     */
     @Override
     public void visit(CallEnd ce) {
         if (callStack.isEmpty()) return;
@@ -568,16 +600,13 @@ public class SemAnalyzer extends VisitorAdaptor {
 
         if (target == null || target == Tab.noObj) return;
 
-        // mora biti metoda
         if (target.getKind() != Obj.Meth) {
-            report_error("Poziv neadekvatnog designatora (nije metoda): " + target.getName(), ce);
+            report_error("Call to a non-method designator: " + target.getName(), ce);
             return;
         }
 
-        // specijalne chr/ord/len
         if (checkStandardCall(target, args, ce)) return;
 
-        // formali po fpPos
         ArrayList<Obj> formals = new ArrayList<>();
         for (Obj s : target.getLocalSymbols()) {
             if (s.getFpPos() > 0) formals.add(s);
@@ -588,8 +617,8 @@ public class SemAnalyzer extends VisitorAdaptor {
         int got = (args == null) ? 0 : args.size();
 
         if (expected != got) {
-            report_error("Pogresan broj argumenata u pozivu '" + target.getName() +
-                    "' (ocekivano " + expected + ", dobijeno " + got + ")", ce);
+            report_error("Wrong number of arguments in call to '" + target.getName() +
+                    "' (expected " + expected + ", got " + got + ")", ce);
             return;
         }
 
@@ -599,21 +628,20 @@ public class SemAnalyzer extends VisitorAdaptor {
 
             if (actual == null || actual == Tab.noType) continue;
 
-            // B nivo: kompatibilno pri dodeli
             if (!actual.assignableTo(formal)) {
-                report_error("Argument #" + (i + 1) + " u pozivu '" + target.getName() +
-                        "' nije kompatibilan (ocekivano " + typeToString(formal) +
-                        ", dobijeno " + typeToString(actual) + ")", ce);
+                report_error("Argument #" + (i + 1) + " in call to '" + target.getName() +
+                        "' is not compatible (expected " + typeToString(formal) +
+                        ", got " + typeToString(actual) + ")", ce);
             }
         }
     }
 
-
     @Override
-    public void visit(Factor_paren factorParen){
+    public void visit(Factor_paren factorParen) {
         factorParen.struct = factorParen.getExpr().struct;
     }
 
+    /** `new Type[Expr]` - only array creation is supported (no plain `new Type`). */
     @Override
     public void visit(Factor_new n) {
         Struct tNew = Tab.noType;
@@ -623,102 +651,177 @@ public class SemAnalyzer extends VisitorAdaptor {
         else if (tNode instanceof Type_char) tNew = Tab.charType;
         else if (tNode instanceof Type_bool) tNew = booleanType;
         else if (tNode instanceof Type_ident) {
-            Obj o = Tab.find(((Type_ident)tNode).getI1());
+            Obj o = Tab.find(((Type_ident) tNode).getI1());
             if (o == Tab.noObj || o.getKind() != Obj.Type) {
-                report_error("Nepoznat tip u new: " + ((Type_ident)tNode).getI1(), n);
+                report_error("Unknown type in new: " + ((Type_ident) tNode).getI1(), n);
                 n.struct = Tab.noType;
                 return;
             }
             tNew = o.getType();
         }
 
-        // 2) sad obradi NewArrayOpt
         NewArrayOpt opt = n.getNewArrayOpt();
 
         if (opt instanceof NewArrayOpt_arr) {
-            Struct idxT = ((NewArrayOpt_arr)opt).getExpr().struct;
+            Struct idxT = ((NewArrayOpt_arr) opt).getExpr().struct;
             if (idxT != Tab.intType) {
-                report_error("Velicina niza u new mora biti int", n);
+                report_error("Array size in new must be int", n);
                 n.struct = Tab.noType;
                 return;
             }
             n.struct = new Struct(Struct.Array, tNew);
         } else {
-            // NewArrayOpt_obj
-            report_error("new Type (bez []) nije podrzan u ovom jeziku", n);
+            report_error("new Type (without []) is not supported in this language", n);
             n.struct = Tab.noType;
         }
     }
 
-    //DESIGNATOR
+    // ---- designator statements ----
 
+    /** `designator = expr;` - the destination must be a variable or array
+     *  element, and the expression's type must be assignable to it. */
     @Override
     public void visit(DesignatorStatement_assign assign) {
-        // 1) uzmi destinaciju i izvor
         Obj dst = (assign.getDesignator() != null) ? assign.getDesignator().obj : null;
         Struct src = (assign.getExpr() != null) ? assign.getExpr().struct : null;
 
-        // 2) ako je designator vec bio neispravan (nije deklarisan, pogresan sufiks...)
-        // Designator.visit je vec prijavio gresku, ovde samo prekini da ne pukne.
-        if (dst == null || dst == Tab.noObj) return;
+        if (dst == null || dst == Tab.noObj) return; // Designator's own visit already reported the error
 
-        // 3) ako Expr nije izracunao struct (neki Expr-cvor ti fali ili je vec pukao)
         if (src == null) {
-            report_error("Interna greska: Expr nema izracunat tip (struct == null)", assign);
+            report_error("Internal error: Expr has no computed type (struct == null)", assign);
             return;
         }
-        if (src == Tab.noType) return; // vec imas gresku iz izraza, nema smisla dalje
+        if (src == Tab.noType) return; // already reported inside the expression
 
-        // 4) mora biti promenljiva ili element niza
         int kind = dst.getKind();
         if (kind != Obj.Var && kind != Obj.Elem) {
-            report_error("Dodela u neadekvatnu promenljivu " + dst.getName(), assign);
+            report_error("Assignment to an invalid variable " + dst.getName(), assign);
             return;
         }
 
-        // 5) provera kompatibilnosti pri dodeli
         if (!src.assignableTo(dst.getType())) {
-            report_error("Nekompatibilni tipovi pri dodeli " + dst.getName()
-                    + " (ocekivano " + typeToString(dst.getType())
-                    + ", dobijeno " + typeToString(src) + ")", assign);
+            report_error("Incompatible types in assignment to " + dst.getName()
+                    + " (expected " + typeToString(dst.getType())
+                    + ", got " + typeToString(src) + ")", assign);
         }
     }
 
+    /** `designator++` - only valid on an int variable or array element. */
     @Override
-    public void visit(DesignatorStatement_inc inc){
+    public void visit(DesignatorStatement_inc inc) {
         int kind = inc.getDesignator().obj.getKind();
-        if(kind != Obj.Var && kind != Obj.Elem){
-            report_error("Inkrementacija neadekvatne promenljive " + inc.getDesignator().obj.getName(), inc);
-        }
-        else if(!inc.getDesignator().obj.getType().equals(Tab.intType)){
-            report_error("Inkrementacija je moguca samo za tip int: " + inc.getDesignator().obj.getName(), inc);
+        if (kind != Obj.Var && kind != Obj.Elem) {
+            report_error("Increment of an invalid variable " + inc.getDesignator().obj.getName(), inc);
+        } else if (!inc.getDesignator().obj.getType().equals(Tab.intType)) {
+            report_error("Increment is only possible for type int: " + inc.getDesignator().obj.getName(), inc);
         }
     }
 
+    /** `designator--`, mirroring {@link #visit(DesignatorStatement_inc)}. */
     @Override
-    public void visit(DesignatorStatement_dec dec){
+    public void visit(DesignatorStatement_dec dec) {
         int kind = dec.getDesignator().obj.getKind();
-        if(kind != Obj.Var && kind != Obj.Elem){
-            report_error("Dekrementacija neadekvatne promenljive " + dec.getDesignator().obj.getName(), dec);
-        }
-        else if(!dec.getDesignator().obj.getType().equals(Tab.intType)){
-            report_error("Dekrementacija je moguca samo za tip int: " + dec.getDesignator().obj.getName(), dec);
+        if (kind != Obj.Var && kind != Obj.Elem) {
+            report_error("Decrement of an invalid variable " + dec.getDesignator().obj.getName(), dec);
+        } else if (!dec.getDesignator().obj.getType().equals(Tab.intType)) {
+            report_error("Decrement is only possible for type int: " + dec.getDesignator().obj.getName(), dec);
         }
     }
 
+    /**
+     * {@code dst = src.map(ident => expr);} Validates that: {@code src} is an
+     * array of a built-in type; {@code ident} is an existing local/global
+     * variable whose type matches {@code src}'s element type; {@code dst} is
+     * an array whose element type is assignable from {@code expr}'s type.
+     * On success, allocates a hidden loop-index local (needed by codegen to
+     * drive the runtime loop) and stashes it, plus the resolved
+     * {@code ident} variable, in {@link #mapLoopVars} / {@link #mapIdentVars}
+     * for {@link CodeGenerator} to retrieve during its own pass.
+     */
+    @Override
+    public void visit(DesignatorStatement_map n) {
+        Obj dstArr = (n.getDesignator() != null) ? n.getDesignator().obj : null;
+        Obj srcArr = (n.getDesignator1() != null) ? n.getDesignator1().obj : null;
+        String identName = n.getI4();
+        Struct exprType = (n.getExpr() != null) ? n.getExpr().struct : null;
 
+        if (dstArr == null || dstArr == Tab.noObj) return;
+        if (srcArr == null || srcArr == Tab.noObj) return;
+
+        int dstKind = dstArr.getKind();
+        if (dstKind != Obj.Var && dstKind != Obj.Elem) {
+            report_error("map destination must be an array variable " + dstArr.getName(), n);
+            return;
+        }
+        if (dstArr.getType().getKind() != Struct.Array) {
+            report_error("map destination must be an array " + dstArr.getName(), n);
+            return;
+        }
+        if (srcArr.getType().getKind() != Struct.Array) {
+            report_error("map source must be an array " + srcArr.getName(), n);
+            return;
+        }
+
+        Struct srcElemType = srcArr.getType().getElemType();
+        Struct dstElemType = dstArr.getType().getElemType();
+
+        if (srcElemType != Tab.intType && srcElemType != Tab.charType && srcElemType != booleanType) {
+            report_error("map is only allowed over an array of a built-in type " + srcArr.getName(), n);
+            return;
+        }
+
+        Obj identObj = Tab.find(identName);
+        if (identObj == Tab.noObj) {
+            report_error("Name '" + identName + "' is not declared", n);
+            return;
+        }
+        if (identObj.getKind() != Obj.Var) {
+            report_error("'" + identName + "' in map must be a variable", n);
+            return;
+        }
+        if (!equiv(identObj.getType(), srcElemType)) {
+            report_error("Type of variable '" + identName + "' does not match the element type of array "
+                    + srcArr.getName(), n);
+            return;
+        }
+
+        if (exprType == null) {
+            report_error("Internal error: Expr has no computed type (struct == null) in map", n);
+            return;
+        }
+        if (exprType == Tab.noType) return; // already reported inside the expression
+
+        if (!exprType.assignableTo(dstElemType)) {
+            report_error("Incompatible types in map assignment to " + dstArr.getName()
+                    + " (expected " + typeToString(dstElemType)
+                    + ", got " + typeToString(exprType) + ")", n);
+            return;
+        }
+
+        if (currentMethod != null) {
+            String hiddenName = "$map$" + (mapCounter++);
+            Obj idx = Tab.insert(Obj.Var, hiddenName, Tab.intType);
+            mapLoopVars.put(n, idx);
+            mapIdentVars.put(n, identObj);
+        }
+    }
+
+    // ---- designator ----
+
+    /** A bare identifier: must already be declared, and be a variable,
+     *  constant, method or type. */
     @Override
     public void visit(Designator_ident d) {
         Obj cur = Tab.find(d.getI1());
         if (cur == Tab.noObj) {
-            report_error("Nije deklarisano ime '" + d.getI1() + "'", d);
+            report_error("Name '" + d.getI1() + "' is not declared", d);
             d.obj = Tab.noObj;
             return;
         }
 
         if (cur.getKind() != Obj.Var && cur.getKind() != Obj.Con &&
                 cur.getKind() != Obj.Meth && cur.getKind() != Obj.Type) {
-            report_error("Neadekvatna upotreba imena '" + d.getI1() + "'", d);
+            report_error("Invalid use of name '" + d.getI1() + "'", d);
             d.obj = Tab.noObj;
             return;
         }
@@ -726,6 +829,8 @@ public class SemAnalyzer extends VisitorAdaptor {
         d.obj = cur;
     }
 
+    /** `designator[expr]`: the base must be an array and the index an int;
+     *  resolves to a synthetic {@code Obj.Elem} of the array's element type. */
     @Override
     public void visit(Designator_index d) {
         Obj base = d.getDesignator().obj;
@@ -736,14 +841,14 @@ public class SemAnalyzer extends VisitorAdaptor {
         }
 
         if (base.getType().getKind() != Struct.Array) {
-            report_error("Indeksiranje je dozvoljeno samo nad nizom", d);
+            report_error("Indexing is only allowed on an array", d);
             d.obj = Tab.noObj;
             return;
         }
 
         Struct tIndex = d.getExpr().struct;
         if (tIndex == null || tIndex != Tab.intType) {
-            report_error("Indeks niza mora biti tipa int", d);
+            report_error("Array index must be of type int", d);
             d.obj = Tab.noObj;
             return;
         }
@@ -751,6 +856,10 @@ public class SemAnalyzer extends VisitorAdaptor {
         d.obj = new Obj(Obj.Elem, base.getName() + "[$]", base.getType().getElemType());
     }
 
+    /** `designator.length`: the base must be an array; resolves to a
+     *  synthetic int constant (its actual runtime value is computed by
+     *  {@link CodeGenerator} via the {@code arraylength} opcode, not read
+     *  from this placeholder). */
     @Override
     public void visit(Designator_length d) {
         Obj base = d.getDesignator().obj;
@@ -761,7 +870,7 @@ public class SemAnalyzer extends VisitorAdaptor {
         }
 
         if (base.getType().getKind() != Struct.Array) {
-            report_error("Length je dozvoljeno samo nad nizom", d);
+            report_error("length is only allowed on an array", d);
             d.obj = Tab.noObj;
             return;
         }
@@ -770,6 +879,7 @@ public class SemAnalyzer extends VisitorAdaptor {
         d.obj.setAdr(0);
     }
 
+    /** `designator.ident`: only supported for enum constant access. */
     @Override
     public void visit(Designator_dot d) {
         Obj base = d.getDesignator().obj;
@@ -782,7 +892,7 @@ public class SemAnalyzer extends VisitorAdaptor {
         String name = d.getI2();
 
         if (base.getKind() != Obj.Type || base.getType().getKind() != Struct.Enum) {
-            report_error("Dot je dozvoljen samo nad enum tipom", d);
+            report_error("Dot access is only allowed on an enum type", d);
             d.obj = Tab.noObj;
             return;
         }
@@ -796,7 +906,7 @@ public class SemAnalyzer extends VisitorAdaptor {
         }
 
         if (found == null) {
-            report_error("Enum '" + base.getName() + "' nema konstanta '" + name + "'", d);
+            report_error("Enum '" + base.getName() + "' has no constant '" + name + "'", d);
             d.obj = Tab.noObj;
             return;
         }
@@ -804,31 +914,33 @@ public class SemAnalyzer extends VisitorAdaptor {
         d.obj = found;
     }
 
+    /** `designator(...)` used as a whole statement: records the call's
+     *  target for {@link #visit(CallEnd)}. */
     @Override
     public void visit(DesignatorStatement_call call) {
         Obj o = call.getDesignator().obj;
         if (o == null || o == Tab.noObj) return;
 
         if (o.getKind() != Obj.Meth) {
-            report_error("Poziv neadekvatnog designatora (nije metoda): " + o.getName(), call);
+            report_error("Call to a non-method designator: " + o.getName(), call);
             return;
         }
 
-        // upisi target u top frame
         if (!callStack.isEmpty()) callStack.peek().target = o;
     }
 
-    //UNARYEXPR
+    // ---- unary expr ----
 
     @Override
     public void visit(UnaryExpr_fact n) {
         n.struct = n.getFactor().struct;
     }
+
     @Override
     public void visit(UnaryExpr_minus n) {
         Struct t = n.getUnaryExpr().struct;
         if (t != Tab.intType) {
-            report_error("Unary minus je moguce samo za tip int", n);
+            report_error("Unary minus is only possible for type int", n);
             n.struct = Tab.noType;
         } else {
             n.struct = Tab.intType;
@@ -838,98 +950,92 @@ public class SemAnalyzer extends VisitorAdaptor {
     @Override
     public void visit(UnaryExpr_not n) {
         Struct t = n.getUnaryExpr().struct;
-        if (t  != booleanType) {
-            report_error("Operator '!' je moguce samo za tip bool", n);
+        if (t != booleanType) {
+            report_error("Operator '!' is only possible for type bool", n);
             n.struct = Tab.noType;
         } else {
             n.struct = booleanType;
         }
     }
 
+    // ---- add expr ----
 
-    //ADDEXPR
     @Override
-    public void visit(AddExpr_one addExprOne){
+    public void visit(AddExpr_one addExprOne) {
         addExprOne.struct = addExprOne.getMulExpr().struct;
     }
 
     @Override
-    public void visit(AddExpr_plus addExprPlus){
+    public void visit(AddExpr_plus addExprPlus) {
         Struct left = addExprPlus.getAddExpr().struct;
         Struct right = addExprPlus.getMulExpr().struct;
-        if(left.equals(right)){
+        if (left.equals(right)) {
             addExprPlus.struct = left;
-        }
-        else{
-            report_error("Operator '+' je moguce samo za tip int", addExprPlus);
+        } else {
+            report_error("Operator '+' is only possible for type int", addExprPlus);
             addExprPlus.struct = Tab.noType;
         }
     }
 
     @Override
-    public void visit(AddExpr_minus addExprMinus){
+    public void visit(AddExpr_minus addExprMinus) {
         Struct left = addExprMinus.getAddExpr().struct;
         Struct right = addExprMinus.getMulExpr().struct;
-        if(left.equals(right)){
+        if (left.equals(right)) {
             addExprMinus.struct = left;
-        }
-        else{
-            report_error("Operator '+' je moguce samo za tip int", addExprMinus);
+        } else {
+            report_error("Operator '-' is only possible for type int", addExprMinus);
             addExprMinus.struct = Tab.noType;
         }
     }
 
+    // ---- mul expr ----
 
-    //MULEXPR
     @Override
-    public void visit(MulExpr_one mulExprOne){
+    public void visit(MulExpr_one mulExprOne) {
         mulExprOne.struct = mulExprOne.getUnaryExpr().struct;
     }
 
     @Override
-    public void visit(MulExpr_mul mulExprMul){
+    public void visit(MulExpr_mul mulExprMul) {
         Struct left = mulExprMul.getMulExpr().struct;
         Struct right = mulExprMul.getUnaryExpr().struct;
-        if(left.equals(right)){
+        if (left.equals(right)) {
             mulExprMul.struct = Tab.intType;
-        }
-        else{
-            report_error("Operator '*' je moguce samo za tip int", mulExprMul);
+        } else {
+            report_error("Operator '*' is only possible for type int", mulExprMul);
             mulExprMul.struct = Tab.noType;
         }
-
     }
 
     @Override
-    public void visit(MulExpr_div mulExprDiv){
+    public void visit(MulExpr_div mulExprDiv) {
         Struct left = mulExprDiv.getMulExpr().struct;
         Struct right = mulExprDiv.getUnaryExpr().struct;
-        if(left.equals(right)){
+        if (left.equals(right)) {
             mulExprDiv.struct = Tab.intType;
-        }
-        else{
-            report_error("Operator '*' je moguce samo za tip int", mulExprDiv);
+        } else {
+            report_error("Operator '/' is only possible for type int", mulExprDiv);
             mulExprDiv.struct = Tab.noType;
         }
-
     }
 
     @Override
-    public void visit(MulExpr_mod mulExprMod){
+    public void visit(MulExpr_mod mulExprMod) {
         Struct left = mulExprMod.getMulExpr().struct;
         Struct right = mulExprMod.getUnaryExpr().struct;
-        if(left.equals(right)){
+        if (left.equals(right)) {
             mulExprMod.struct = Tab.intType;
-        }
-        else{
-            report_error("Operator '*' je moguce samo za tip int", mulExprMod);
+        } else {
+            report_error("Operator '%' is only possible for type int", mulExprMod);
             mulExprMod.struct = Tab.noType;
         }
-
     }
 
-    //RELEXPR
+    // ---- rel expr ----
 
+    /** `AddExpr Relop AddExpr`: `==`/`!=` allow any compatible types
+     *  (including arrays), the ordering operators require both operands to be int. */
     @Override
     public void visit(RelExpr_rel n) {
         Struct left = n.getAddExpr().struct;
@@ -947,9 +1053,8 @@ public class SemAnalyzer extends VisitorAdaptor {
                 (n.getRelop() instanceof Relop_geq);
 
         if (isEq) {
-            // == i != : dozvoli kompatibilne tipove (uključujući nizove)
             if (!left.compatibleWith(right)) {
-                report_error("Operator ==/!= zahteva kompatibilne tipove", n);
+                report_error("Operator ==/!= requires compatible types", n);
                 n.struct = Tab.noType;
                 return;
             }
@@ -958,9 +1063,8 @@ public class SemAnalyzer extends VisitorAdaptor {
         }
 
         if (isOrd) {
-            // <, <=, >, >= : po pravilu samo int (najbezbednije)
             if (left != Tab.intType || right != Tab.intType) {
-                report_error("Relacijski operatori <,<=,>,>= su dozvoljeni samo za int", n);
+                report_error("Relational operators <,<=,>,>= are only allowed for int", n);
                 n.struct = Tab.noType;
                 return;
             }
@@ -968,89 +1072,92 @@ public class SemAnalyzer extends VisitorAdaptor {
             return;
         }
 
-        // Ako upadne neki nepoznat relop (ne bi trebalo)
-        report_error("Nepoznat relacijski operator", n);
+        report_error("Unknown relational operator", n);
         n.struct = Tab.noType;
     }
 
+    /** A bare `AddExpr` used directly as a boolean value/condition (no relop). */
     @Override
-    public void visit(RelExpr_add relExprAdd){
+    public void visit(RelExpr_add relExprAdd) {
         relExprAdd.struct = relExprAdd.getAddExpr().struct;
     }
 
-    //ANDEXPR
+    // ---- and expr ----
+
     @Override
-    public void visit(AndExpr_rel andExprRel){
+    public void visit(AndExpr_rel andExprRel) {
         andExprRel.struct = andExprRel.getRelExpr().struct;
     }
 
     @Override
-    public void visit(AndExpr_and n){
+    public void visit(AndExpr_and n) {
         Struct left = n.getAndExpr().struct;
         Struct right = n.getRelExpr().struct;
-        if(left == null || right == null || left == Tab.noType || right == Tab.noType){
+        if (left == null || right == null || left == Tab.noType || right == Tab.noType) {
             n.struct = Tab.noType;
             return;
         }
-        if(left != booleanType || right != booleanType){
-            report_error("Operator && je moguce samo za tip boolean", n);
+        if (left != booleanType || right != booleanType) {
+            report_error("Operator && is only possible for type boolean", n);
             n.struct = Tab.noType;
             return;
         }
         n.struct = booleanType;
     }
 
+    // ---- or expr ----
 
-    //OREXPR
     @Override
-    public void visit(OrExpr_and orExprAnd){
+    public void visit(OrExpr_and orExprAnd) {
         orExprAnd.struct = orExprAnd.getAndExpr().struct;
     }
 
     @Override
-    public void visit(OrExpr_or n){
+    public void visit(OrExpr_or n) {
         Struct left = n.getOrExpr().struct;
         Struct right = n.getAndExpr().struct;
-        if(left == null || right == null || left == Tab.noType || right == Tab.noType){
+        if (left == null || right == null || left == Tab.noType || right == Tab.noType) {
             n.struct = Tab.noType;
             return;
         }
-        if(left != booleanType || right != booleanType){
-            report_error("Operator || je moguce samo za tip boolean", n);
+        if (left != booleanType || right != booleanType) {
+            report_error("Operator || is only possible for type boolean", n);
             n.struct = Tab.noType;
             return;
         }
         n.struct = booleanType;
     }
 
-    //EXPR
+    // ---- expr ----
+
     @Override
-    public void visit(Expr_or exprOr){
+    public void visit(Expr_or exprOr) {
         exprOr.struct = exprOr.getOrExpr().struct;
     }
 
+    /** `Condition ? Expr : Expr`: the condition must be boolean, and both
+     *  branches must be of the same (equivalent) type. */
     @Override
-    public void visit(Expr_ternary t){
+    public void visit(Expr_ternary t) {
         Struct cond = t.getOrExpr().struct;
         Struct t1 = t.getExpr().struct;
         Struct t2 = t.getExpr1().struct;
 
-        if(cond == null || t1 == null || t2 == null ||
-                cond == Tab.noType || t1 == Tab.noType || t2 == Tab.noType){
+        if (cond == null || t1 == null || t2 == null ||
+                cond == Tab.noType || t1 == Tab.noType || t2 == Tab.noType) {
             t.struct = Tab.noType;
             return;
         }
 
-        if(cond != booleanType){
-            report_error("Uslov ternarnog operatora mora biti boolean", t);
+        if (cond != booleanType) {
+            report_error("Ternary operator condition must be boolean", t);
             t.struct = Tab.noType;
             return;
         }
 
-        // B nivo: moraju biti ISTOG tipa (ekvivalentni)
-        if(!equiv(t1,t2)){
-            report_error("Drugi i treci operand ternarnog operatora moraju biti istog tipa (dobijeno "
-                    + typeToString(t1) + " i " + typeToString(t2) + ")", t);
+        if (!equiv(t1, t2)) {
+            report_error("The second and third operands of the ternary operator must be of the same type (got "
+                    + typeToString(t1) + " and " + typeToString(t2) + ")", t);
             t.struct = Tab.noType;
             return;
         }
@@ -1058,66 +1165,65 @@ public class SemAnalyzer extends VisitorAdaptor {
         t.struct = t1;
     }
 
-    //STATEMETS
+    // ---- statements ----
 
+    /** `read(designator)` - only valid for an int/char/boolean variable or array element. */
     @Override
-    public void visit(Statement_read read){
+    public void visit(Statement_read read) {
         int kind = read.getDesignator().obj.getKind();
         Struct t = read.getDesignator().obj.getType();
-        if(kind != Obj.Var && kind != Obj.Elem){
-            report_error("Citanje neadekvatne promenljive " + read.getDesignator().obj.getName(), read);
-        }
-        else if(!t.equals(Tab.intType) && !t.equals(Tab.charType) && !t.equals(booleanType)){
-             report_error("Citanje je moguce samo za tipove int, char i boolean: " + read.getDesignator().obj.getName(), read);
+        if (kind != Obj.Var && kind != Obj.Elem) {
+            report_error("Reading into an invalid variable " + read.getDesignator().obj.getName(), read);
+        } else if (!t.equals(Tab.intType) && !t.equals(Tab.charType) && !t.equals(booleanType)) {
+            report_error("Reading is only possible for types int, char and boolean: " + read.getDesignator().obj.getName(), read);
         }
     }
 
     @Override
-    public void visit(Statement_print1 print1){
+    public void visit(Statement_print1 print1) {
         Struct t = print1.getExpr().struct;
-        if(!t.equals(Tab.intType) && !t.equals(Tab.charType) && !t.equals(booleanType)){
-            report_error("Pisanje je moguce samo za tipove int, char i boolean", print1);
+        if (!t.equals(Tab.intType) && !t.equals(Tab.charType) && !t.equals(booleanType)) {
+            report_error("Printing is only possible for types int, char and boolean", print1);
         }
     }
 
     @Override
-    public void visit(Statement_print2 print2){
+    public void visit(Statement_print2 print2) {
         Struct t = print2.getExpr().struct;
-        if(!t.equals(Tab.intType) && !t.equals(Tab.charType) && !t.equals(booleanType)){
-            report_error("Pisanje je moguce samo za tipove int, char i boolean", print2);
+        if (!t.equals(Tab.intType) && !t.equals(Tab.charType) && !t.equals(booleanType)) {
+            report_error("Printing is only possible for types int, char and boolean", print2);
         }
     }
 
+    /** `return;` - must be inside a method, and that method must be void. */
     @Override
     public void visit(Statement_return0 r) {
-        // return ne sme van metode
         if (currentMethod == null) {
-            report_error("return nije dozvoljen van tela metode", r);
+            report_error("return is not allowed outside a method body", r);
             return;
         }
 
         returnHappened = true;
 
-        // return bez izraza => metoda mora biti void
         if (currentMethod.getType() != Tab.noType) {
-            report_error("return bez izraza nije dozvoljen (ocekujem "
+            report_error("return without an expression is not allowed (expected "
                     + typeToString(currentMethod.getType()) + ")", r);
         }
     }
 
+    /** `return expr;` - must be inside a non-void method, and the expression's
+     *  type must be equivalent to the method's return type. */
     @Override
     public void visit(Statement_return1 r) {
-        // return ne sme van metode
         if (currentMethod == null) {
-            report_error("return nije dozvoljen van tela metode", r);
+            report_error("return is not allowed outside a method body", r);
             return;
         }
 
         returnHappened = true;
 
-        // void metoda ne sme return Expr
         if (currentMethod.getType() == Tab.noType) {
-            report_error("return sa izrazom nije dozvoljen u void metodi", r);
+            report_error("return with an expression is not allowed in a void method", r);
             return;
         }
 
@@ -1125,15 +1231,14 @@ public class SemAnalyzer extends VisitorAdaptor {
         Struct methT = currentMethod.getType();
 
         if (exprT == null) {
-            report_error("Interna greska: return expr nema izracunat tip", r);
+            report_error("Internal error: return expression has no computed type", r);
             return;
         }
-        if (exprT == Tab.noType) return; // vec prijavljena greska u izrazu
+        if (exprT == Tab.noType) return; // already reported inside the expression
 
-        // B nivo: Expr mora biti EKVIVALENTAN povratnom tipu metode
         if (!equiv(exprT, methT)) {
-            report_error("Pogresan tip return izraza (ocekujem "
-                    + typeToString(methT) + " a dobio sam " + typeToString(exprT) + ")", r);
+            report_error("Wrong return expression type (expected "
+                    + typeToString(methT) + ", got " + typeToString(exprT) + ")", r);
         } else {
             returnWithValue = true;
         }
@@ -1144,16 +1249,17 @@ public class SemAnalyzer extends VisitorAdaptor {
         loopCnt++;
     }
 
+    /** End of a `for` loop: its condition, if present, must be boolean. */
     @Override
     public void visit(Statement_for n) {
         loopCnt--;
 
         ForCondOpt opt = n.getForCondOpt();
-        if(opt instanceof ForCondOpt_yes){
+        if (opt instanceof ForCondOpt_yes) {
             Struct condT = ((ForCondOpt_yes) opt).getOrExpr().struct;
             if (condT == null || condT == Tab.noType) return;
             if (condT != booleanType) {
-                report_error("Uslov u for naredbi mora biti tipa boolean", n);
+                report_error("Condition in for statement must be of type boolean", n);
             }
         }
     }
@@ -1161,48 +1267,53 @@ public class SemAnalyzer extends VisitorAdaptor {
     @Override
     public void visit(Statement_break n) {
         if (loopCnt == 0 && switchDepth == 0) {
-            report_error("break nije dozvoljen van petlje ili switcha", n);
+            report_error("break is not allowed outside a loop or switch", n);
         }
     }
 
     @Override
     public void visit(Statement_continue n) {
         if (loopCnt == 0) {
-            report_error("continue nije dozvoljen van petlje", n);
+            report_error("continue is not allowed outside a loop", n);
         }
     }
+
     @Override
     public void visit(SwitchStart n) {
         switchDepth++;
         caseLabels = new java.util.HashSet<>();
     }
 
+    /** `switch(expr)`: the switch expression must be int, since case labels
+     *  are integer constants. */
     @Override
     public void visit(Statement_switch n) {
-        // switch(expr) -> expr mora biti int (jer case je NUMBER)
         Struct t = n.getExpr().struct;
         if (t != null && t != Tab.noType && t != Tab.intType) {
-            report_error("switch izraz mora biti tipa int", n);
+            report_error("switch expression must be of type int", n);
         }
 
         switchDepth--;
         caseLabels = null;
     }
 
+    /** `case numConst:` - case labels must be unique within the switch. */
     @Override
     public void visit(CaseBlock n) {
         if (caseLabels == null) return;
-        int lab = n.getN1(); // NUMBER getter - u tvom AST-u se zove getN1()
+        int lab = n.getN1();
         if (!caseLabels.add(lab)) {
-            report_error("Duplirana case labela: " + lab, n);
+            report_error("Duplicate case label: " + lab, n);
         }
     }
 
-    //ACTPARS
+    // ---- actual parameters ----
 
+    /** Start of a call: pushes a fresh {@link CallFrame} to accumulate its
+     *  target and argument types (the target itself is set in
+     *  {@code Factor_des} or {@code DesignatorStatement_call}). */
     @Override
     public void visit(CallStart cs) {
-        // Novi poziv: push frame na stog (target ce biti postavljen u Factor_des ili DesignatorStatement_call)
         callStack.push(new CallFrame());
     }
 
@@ -1211,21 +1322,18 @@ public class SemAnalyzer extends VisitorAdaptor {
         if (callStack.isEmpty()) return;
 
         Struct t = actArg.getExpr().struct;
-        if (t == null) t = Tab.noType; // da ne pukne ako Expr nije izracunao tip
+        if (t == null) t = Tab.noType;
+        assert callStack.peek() != null;
         callStack.peek().args.add(t);
     }
 
+    /** `if (Condition) ...` - the condition must be boolean. */
     @Override
     public void visit(Statement_if stmtIf) {
         Struct cond = stmtIf.getOrExpr().struct;
         if (cond == null || cond == Tab.noType) return;
         if (cond != booleanType) {
-            report_error("Uslov u if naredbi mora biti tipa boolean", stmtIf);
+            report_error("Condition in if statement must be of type boolean", stmtIf);
         }
     }
-
-
 }
-
-
-

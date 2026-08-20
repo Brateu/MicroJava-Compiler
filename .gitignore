@@ -3,5 +3,7 @@ lib/
 .idea/
 out/
 logs/
+specs/
 *.iml
+*~
 .DS_Store
